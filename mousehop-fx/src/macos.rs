@@ -3,27 +3,27 @@
 //! Uses a strip window + a portal window whose background alphas track the
 //! shared pulse/portal envelopes (avoids custom NSView draw machinery).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSScreen, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSBackingStoreType,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSScreen, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
+use crate::TeleportFx;
 use crate::geometry::{EdgeSegment, Phase, PortalPoint};
 use crate::noop::NoopFx;
 use crate::render::{
-    frame_interval_ms, portal_alpha, pulse_alpha, total_duration_ms, PORTAL_RADIUS_PX,
-    STRIP_THICKNESS_PX,
+    PORTAL_RADIUS_PX, STRIP_THICKNESS_PX, frame_interval_ms, portal_alpha, pulse_alpha,
+    total_duration_ms,
 };
-use crate::TeleportFx;
 
 struct PlayMsg {
     phase: Phase,
@@ -122,7 +122,7 @@ fn run_loop(mtm: MainThreadMarker, rx: mpsc::Receiver<PlayMsg>) {
 }
 
 fn start(mtm: MainThreadMarker, play: PlayMsg) -> Result<Active, String> {
-    let screen_h = primary_screen_height();
+    let screen_h = primary_screen_height(mtm);
     let (sx, sy, sw, sh) = play.segment.strip_rect(STRIP_THICKNESS_PX);
     let strip = make_window(mtm, sx, sy, sw.max(1), sh.max(1), screen_h)?;
 
@@ -196,8 +196,8 @@ fn make_window(
     Ok(win)
 }
 
-fn primary_screen_height() -> f64 {
-    NSScreen::mainScreen()
+fn primary_screen_height(mtm: MainThreadMarker) -> f64 {
+    NSScreen::mainScreen(mtm)
         .map(|s| s.frame().size.height)
         .unwrap_or(1080.0)
 }
