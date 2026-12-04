@@ -99,9 +99,68 @@ fn read_global_int_pref(name: &str) -> Option<i64> {
     }
 }
 
+/// Reads the global Natural Scrolling preference
+/// (`com.apple.swipescrolldirection`).
+///
+/// macOS applies this to scroll from *real* HID devices, but not to
+/// synthetic `CGEvent`s posted by Mousehop. Without a matching flip
+/// here, Win→mac (and any other classic-on-the-wire sender) would
+/// ignore System Settings → Mouse / Trackpad → Natural scrolling and
+/// always feel like classic wheel direction.
+///
+/// Mice vs trackpads: System Settings shows the toggle under both
+/// Mouse and Trackpad, but both panes write the **same** global key.
+/// There is no native per-device-class split; third-party helpers that
+/// reverse only mice sit above this preference and are invisible to
+/// injected events. Discrete (`AxisDiscrete120`, typical mouse wheel)
+/// and continuous (`Axis`, typical trackpad) injections therefore both
+/// honour this single value — matching what a local mouse *or*
+/// trackpad would do under the OS checkbox.
+///
+/// Absent / non-boolean key → `true` (modern macOS factory default).
+/// Re-read on every scroll so toggling System Settings takes effect
+/// without restarting mousehop.
+fn natural_scroll_enabled() -> bool {
+    unsafe {
+        let key_cstr = match CString::new("com.apple.swipescrolldirection") {
+            Ok(s) => s,
+            Err(_) => return true,
+        };
+        let key = CFStringCreateWithCString(
+            kCFAllocatorDefault,
+            key_cstr.as_ptr() as *const c_char,
+            kCFStringEncodingUTF8,
+        );
+        if key.is_null() {
+            return true;
+        }
+        let mut exists: u8 = 0;
+        let enabled =
+            CFPreferencesGetAppBooleanValue(key, kCFPreferencesAnyApplication, &mut exists);
+        CFRelease(key as *const c_void);
+        if exists != 0 { enabled != 0 } else { true }
+    }
+}
+
+/// Applies the receiver Mac's Natural Scrolling preference to a
+/// classic-convention wire delta before `CGEvent` injection.
+///
+/// Wire deltas are normalized to classic feel at capture (see
+/// `input-capture` macOS / Windows backends). When Natural Scrolling is
+/// on, negate so the injected event matches what a physical device
+/// would produce on this Mac.
+fn apply_natural_scroll(value: i32) -> i32 {
+    crate::apply_natural_scroll_sign(value, natural_scroll_enabled())
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFPreferencesCopyAppValue(key: CFStringRef, application_id: CFStringRef) -> *const c_void;
+    fn CFPreferencesGetAppBooleanValue(
+        key: CFStringRef,
+        application_id: CFStringRef,
+        key_exists_and_has_valid_format: *mut u8,
+    ) -> u8;
     static kCFPreferencesAnyApplication: CFStringRef;
 }
 
@@ -635,7 +694,10 @@ impl Emulation for MacOSEmulation {
                     // (so a Mac->Mac session still glides) — momentum is applied,
                     // not dropped, hence the `..`.
                     PointerEvent::Axis { axis, value, .. } => {
-                        let value = value as i32;
+                        // Honour this Mac's Natural Scrolling preference;
+                        // synthetic CGEvents bypass the OS flip (see
+                        // `apply_natural_scroll`).
+                        let value = apply_natural_scroll(value as i32);
                         let (count, wheel1, wheel2, wheel3) = match axis {
                             0 => (1, value, 0, 0), // 0 = vertical => 1 scroll wheel device (y axis)
                             1 => (2, 0, value, 0), // 1 = horizontal => 2 scroll wheel devices (y, x) -> (0, x)
@@ -662,6 +724,11 @@ impl Emulation for MacOSEmulation {
                     }
                     PointerEvent::AxisDiscrete120 { axis, value } => {
                         const LINES_PER_STEP: i32 = 3;
+                        // Same Natural Scrolling flip as continuous Axis —
+                        // mouse wheels land as discrete-120 on the wire
+                        // (Windows mice, notched wheels) and must track the
+                        // receiver Mac's Mouse/Trackpad checkbox too.
+                        let value = apply_natural_scroll(value);
                         let (count, wheel1, wheel2, wheel3) = match axis {
                             0 => (1, value / (120 / LINES_PER_STEP), 0, 0), // 0 = vertical => 1 scroll wheel device (y axis)
                             1 => (2, 0, value / (120 / LINES_PER_STEP), 0), // 1 = horizontal => 2 scroll wheel devices (y, x) -> (0, x)

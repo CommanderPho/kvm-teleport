@@ -433,10 +433,16 @@ pub type ClientHandle = u64;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct IncomingPeerConfig {
     pub description: String,
-    /// Sign-flip scroll deltas before injection. Mirrors the
-    /// libinput natural-scroll concept, but applies only to
-    /// virtual-pointer events forwarded from this specific peer
-    /// (which bypass libinput entirely on Wayland).
+    /// Extra sign-flip on scroll deltas before injection. Mirrors
+    /// the libinput natural-scroll concept for virtual-pointer
+    /// events that bypass libinput on Wayland.
+    ///
+    /// On a macOS receiver, System Settings → Mouse / Trackpad →
+    /// Natural scrolling (`com.apple.swipescrolldirection`) is
+    /// already applied by the macOS emulation backend (synthetic
+    /// `CGEvent`s do not get the OS flip). Leave this `false` to
+    /// follow that checkbox; set it `true` only to invert *relative
+    /// to* the OS preference (e.g. a per-peer override).
     pub natural_scroll: bool,
     /// Linear multiplier applied to motion deltas before injection.
     /// 1.0 = passthrough. Useful when senders capture motion at
