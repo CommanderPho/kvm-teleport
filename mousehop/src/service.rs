@@ -133,8 +133,8 @@ pub struct Service {
     /// Cross-platform clipboard poller. `None` when the platform
     /// clipboard couldn't be opened (headless CI, Wayland session
     /// without compositor support). Service drains it in the main
-    /// loop and fans the resulting events out to peers whose
-    /// `clipboard_send` is true.
+    /// loop and fans the resulting events out to outgoing clients
+    /// whose `clipboard_send` is true (local sync gate).
     clipboard_monitor: Option<ClipboardMonitor>,
     /// Recent forwards keyed on `(originator_fingerprint, hash)`.
     /// Used to break N-peer rebroadcast cycles: when this device
@@ -252,6 +252,12 @@ impl Service {
         // pipeline so per-peer post-processing is applied from the
         // first incoming packet.
         emulation.set_incoming_peers(authorized_keys.read().expect("lock").clone());
+        // Clipboard receive is gated by outgoing clients with
+        // `clipboard_send` — push the initial allow lists now.
+        {
+            let (fps, ips) = client_manager.clipboard_sync_allow();
+            emulation.set_clipboard_sync_allow(fps, ips);
+        }
 
         // create dns resolver
         let resolver = DnsResolver::new()?;
@@ -500,6 +506,7 @@ impl Service {
             }
             FrontendRequest::SetClientClipboardSend(handle, enabled) => {
                 if self.client_manager.set_clipboard_send(handle, enabled) {
+                    // broadcast_client refreshes the receive allow list.
                     self.broadcast_client(handle);
                     self.save_config().await;
                 }
@@ -565,10 +572,6 @@ impl Service {
                     self.broadcast_client(handle);
                     self.save_config().await;
                 }
-            }
-            FrontendRequest::SetIncomingPeerClipboardReceive(fp, enabled) => {
-                self.set_incoming_peer_clipboard_receive(fp, enabled);
-                self.save_config().await;
             }
             FrontendRequest::AddSuppressedApp(value) => {
                 self.add_suppressed_app(value);
@@ -1040,9 +1043,18 @@ impl Service {
         self.outgoing_peer_fps.insert(handle, fingerprint.clone());
         self.client_manager
             .set_peer_fingerprint(handle, Some(fingerprint));
+        // broadcast_client refreshes the receive allow list with the
+        // newly learned fingerprint.
         self.broadcast_client(handle);
         self.push_spatial_routing();
         self.notify_frontend(FrontendEvent::WorkspaceUpdated(self.workspace_ipc()));
+    }
+
+    /// Push local clipboard-sync allow lists (fingerprints + IPs of
+    /// outgoing clients with `clipboard_send`) into the listen path.
+    fn push_clipboard_sync_allow(&self) {
+        let (fps, ips) = self.client_manager.clipboard_sync_allow();
+        self.emulation.set_clipboard_sync_allow(fps, ips);
     }
 
     fn note_peer_capabilities(&mut self, fingerprint: &str, capabilities: u32) {
@@ -1240,26 +1252,6 @@ impl Service {
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
     }
 
-    fn set_incoming_peer_clipboard_receive(
-        &mut self,
-        fingerprint: String,
-        clipboard_receive: bool,
-    ) {
-        if let Some(peer) = self
-            .authorized_keys
-            .write()
-            .expect("lock")
-            .get_mut(&fingerprint)
-        {
-            peer.clipboard_receive = clipboard_receive;
-        }
-        let keys = self.authorized_keys.read().expect("lock").clone();
-        // Emulation needs to know so the receive-side gate matches
-        // the new value immediately, not after a config-change cycle.
-        self.emulation.set_incoming_peers(keys.clone());
-        self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
-    }
-
     async fn save_config(&mut self) {
         let clients = self.client_manager.clients();
         let clients = clients
@@ -1312,6 +1304,7 @@ impl Service {
             .unwrap()
             .clone_from(&authorized_keys);
         self.emulation.set_incoming_peers(authorized_keys);
+        self.push_clipboard_sync_allow();
         self.sync_frontend();
     }
 
@@ -2080,6 +2073,8 @@ impl Service {
             self.capture.destroy(handle);
         }
         self.notify_frontend(FrontendEvent::Deleted(handle));
+        self.outgoing_peer_fps.remove(&handle);
+        self.push_clipboard_sync_allow();
     }
 
     fn update_fix_ips(&mut self, handle: ClientHandle, fix_ips: Vec<IpAddr>) {
@@ -2121,6 +2116,10 @@ impl Service {
             .map(|(c, s)| FrontendEvent::State(handle, c, s))
             .unwrap_or(FrontendEvent::NoSuchClient(handle));
         self.notify_frontend(event);
+        // IPs / active_addr may have changed — keep the receive-side
+        // clipboard allow list in sync without a separate call site
+        // for every DNS/discovery update path.
+        self.push_clipboard_sync_allow();
     }
 
     fn spawn_hook_command(&self, handle: ClientHandle) {

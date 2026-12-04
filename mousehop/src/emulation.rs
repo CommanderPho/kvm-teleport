@@ -18,7 +18,7 @@ use mousehop_proto::{
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -279,13 +279,13 @@ pub(crate) enum EmulationEvent {
         fingerprint: String,
         state: HostInputState,
     },
-    /// Authorized peer at `addr` delivered a clipboard frame whose
-    /// receive-side gate evaluated true. The local clipboard has
+    /// Peer at `addr` delivered a clipboard frame whose local
+    /// per-client sync gate evaluated true. The local clipboard has
     /// already been updated by [`ListenTask`]; Service consumes
     /// this event to refresh the `ClipboardMonitor`'s
     /// last-known-content (so the next poll doesn't re-emit it as a
     /// fresh local change) and to fan the payload out to other
-    /// authorized peers whose `clipboard_send` is true.
+    /// outgoing clients whose `clipboard_send` is true.
     /// `from_fingerprint` is the *originator*'s certificate
     /// fingerprint stamped on the wire — distinct from the
     /// fingerprint of the peer at `addr` when the message has
@@ -332,6 +332,14 @@ enum EmulationRequest {
     /// change, and whenever the user adjusts a peer's natural-scroll
     /// or sensitivity from the GUI.
     SetIncomingPeers(HashMap<String, IncomingPeerConfig>),
+    /// Replace the local clipboard-sync allow lists. Built from
+    /// outgoing clients with `clipboard_send` — fingerprints when
+    /// known, plus all known IPs as a fallback before the peer cert
+    /// is learned.
+    SetClipboardSyncAllow {
+        fingerprints: HashSet<String>,
+        ips: HashSet<IpAddr>,
+    },
     /// Send protocol events to every inbound peer that negotiated
     /// [`CAP_SHARED_WORKSPACE`].
     BroadcastProto(Vec<ProtoEvent>),
@@ -359,6 +367,8 @@ impl Emulation {
             event_tx,
             addr_to_fingerprint: HashMap::new(),
             incoming_peers: HashMap::new(),
+            clipboard_sync_fps: HashSet::new(),
+            clipboard_sync_ips: HashSet::new(),
             locked_hosts: HashSet::new(),
             latest_host_input_states: HashMap::new(),
             teleport_fx,
@@ -408,6 +418,18 @@ impl Emulation {
             .expect("channel closed")
     }
 
+    /// Push which peers this host will accept clipboard from, derived
+    /// from outgoing clients with `clipboard_send`.
+    pub(crate) fn set_clipboard_sync_allow(
+        &self,
+        fingerprints: HashSet<String>,
+        ips: HashSet<IpAddr>,
+    ) {
+        self.request_tx
+            .send(EmulationRequest::SetClipboardSyncAllow { fingerprints, ips })
+            .expect("channel closed")
+    }
+
     pub(crate) fn broadcast_proto(&self, events: Vec<ProtoEvent>) {
         let _ = self
             .request_tx
@@ -449,6 +471,13 @@ struct ListenTask {
     /// and on `SetIncomingPeers` to build the per-handle
     /// `ReceivePostProcessing` snapshots that go into InputEmulation.
     incoming_peers: HashMap<String, IncomingPeerConfig>,
+    /// TLS fingerprints of outgoing clients with `clipboard_send`.
+    /// Clipboard frames whose immediate sender matches are applied.
+    clipboard_sync_fps: HashSet<String>,
+    /// Known IPs of outgoing clients with `clipboard_send`. Fallback
+    /// when the peer fingerprint is not yet learned on the outbound
+    /// connection.
+    clipboard_sync_ips: HashSet<IpAddr>,
     /// Peers that have authoritatively reported themselves locked. Input from
     /// these addresses is dropped until a confirmed unlock, guarding against
     /// queued/reordered datagrams after the sender released capture.
@@ -1134,14 +1163,15 @@ impl ListenTask {
                                 }
                             }
                             ProtoEvent::Clipboard { from_fingerprint, content } => {
-                                let receive_ok = self.addr_to_fingerprint
+                                let fp_ok = self
+                                    .addr_to_fingerprint
                                     .get(&addr)
-                                    .and_then(|fp| self.incoming_peers.get(fp))
-                                    .map(|peer| peer.clipboard_receive)
-                                    .unwrap_or(false);
+                                    .is_some_and(|fp| self.clipboard_sync_fps.contains(fp));
+                                let ip_ok = self.clipboard_sync_ips.contains(&addr.ip());
+                                let receive_ok = fp_ok || ip_ok;
                                 if !receive_ok {
                                     log::debug!(
-                                        "dropping clipboard frame from {addr}: clipboard_receive disabled or unauthorized peer"
+                                        "dropping clipboard frame from {addr}: no local client with clipboard_send for this peer"
                                     );
                                 } else {
                                     // Inject locally via the same
@@ -1500,6 +1530,10 @@ impl ListenTask {
                                 }).await;
                             }
                         }
+                    }
+                    EmulationRequest::SetClipboardSyncAllow { fingerprints, ips } => {
+                        self.clipboard_sync_fps = fingerprints;
+                        self.clipboard_sync_ips = ips;
                     }
                     EmulationRequest::Terminate => break,
                 },

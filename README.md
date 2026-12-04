@@ -693,14 +693,16 @@ runtime state and are not persisted.
 
 Optional bi-directional clipboard text sync between paired peers. Disabled by default; enable per pair from the GUI or by editing `config.toml`.
 
-### Per-pair gates
+### Per-client gate
 
-Each direction is independently gated. Both ends must opt in for clipboard text to flow that way:
+Clipboard sync is a single local toggle on each outgoing `[[clients]]` entry (`clipboard_send`). When true, this host both:
 
-- **Outgoing**: `clipboard_send` on each `[[clients]]` entry — when true, copies on this device propagate to that peer.
-- **Incoming**: `clipboard_receive` on each `[authorized_fingerprints]` entry — when true, clipboard text from that peer is applied to this device's clipboard.
+- Propagates its clipboard copies to that peer, and
+- Applies clipboard text arriving from that peer to the local clipboard.
 
-Defaults are `false`. Existing pairs see no behavior change on upgrade.
+The peer must enable the matching toggle on its own outgoing client entry for its participation. There is no separate accept setting on authorized / incoming peers — only this host's client-row setting decides what lands on this clipboard.
+
+Defaults are `false`.
 
 ### Limitations
 
