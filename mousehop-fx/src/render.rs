@@ -210,16 +210,7 @@ pub fn render_frame(
     }
 }
 
-fn blend_premul(
-    pixels: &mut [u8],
-    stride: usize,
-    x: usize,
-    y: usize,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: f32,
-) {
+fn blend_premul(pixels: &mut [u8], stride: usize, x: usize, y: usize, r: u8, g: u8, b: u8, a: f32) {
     let a = a.clamp(0.0, 1.0);
     if a <= 0.001 {
         return;

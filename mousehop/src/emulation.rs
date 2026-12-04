@@ -9,9 +9,7 @@ use input_event::{
     display::{DisplayEdge, DisplayLayout},
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
-use mousehop_fx::{
-    Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout,
-};
+use mousehop_fx::{Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout};
 use mousehop_ipc::IncomingPeerConfig;
 use mousehop_proto::{
     CAP_SHARED_WORKSPACE, CAP_TRANSACTIONAL_HANDOVER, HandoverWarpStatus, HostInputState,

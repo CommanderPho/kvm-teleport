@@ -1,34 +1,34 @@
 //! Topmost layered click-through HWND teleport overlay.
 
 use std::mem::size_of;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
+    HDC, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-    PeekMessageW, PostThreadMessageW, RegisterClassW, SetTimer, SetWindowPos, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, ULW_ALPHA, WM_DESTROY, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_LAYERED,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetMessageW, HWND_TOPMOST, KillTimer, MSG, PM_REMOVE, PeekMessageW, PostThreadMessageW,
+    RegisterClassW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowPos, TranslateMessage,
+    ULW_ALPHA, UpdateLayeredWindow, WM_DESTROY, WM_TIMER, WM_USER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+use windows::core::w;
 
+use crate::TeleportFx;
 use crate::geometry::{EdgeSegment, Phase, PortalPoint};
 use crate::noop::NoopFx;
 use crate::render::{
-    frame_interval_ms, overlay_bounds, render_frame, total_duration_ms, OverlayBounds,
+    OverlayBounds, frame_interval_ms, overlay_bounds, render_frame, total_duration_ms,
 };
-use crate::TeleportFx;
 
 const WM_TELEPORT_PLAY: u32 = WM_USER + 42;
 const TIMER_ID: usize = 1;
@@ -57,12 +57,7 @@ impl TeleportFx for WindowsFx {
         });
         let ptr = Box::into_raw(boxed) as usize;
         unsafe {
-            let _ = PostThreadMessageW(
-                self.thread_id,
-                WM_TELEPORT_PLAY,
-                WPARAM(ptr),
-                LPARAM(0),
-            );
+            let _ = PostThreadMessageW(self.thread_id, WM_TELEPORT_PLAY, WPARAM(ptr), LPARAM(0));
         }
     }
 }
@@ -228,20 +223,13 @@ unsafe fn start_anim(play: PlayMsg) -> Result<Anim, String> {
         ..Default::default()
     };
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let hbitmap = CreateDIBSection(
-        Some(hdc_mem),
-        &bmi,
-        DIB_RGB_COLORS,
-        &mut bits,
-        None,
-        0,
-    )
-    .map_err(|e| {
-        let _ = DeleteDC(hdc_mem);
-        ReleaseDC(None, hdc_screen);
-        let _ = DestroyWindow(hwnd);
-        e.to_string()
-    })?;
+    let hbitmap = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        .map_err(|e| {
+            let _ = DeleteDC(hdc_mem);
+            ReleaseDC(None, hdc_screen);
+            let _ = DestroyWindow(hwnd);
+            e.to_string()
+        })?;
 
     let old_obj = SelectObject(hdc_mem, hbitmap.into());
     ReleaseDC(None, hdc_screen);
@@ -283,11 +271,7 @@ unsafe fn paint_frame(anim: &mut Anim, elapsed_ms: u64) {
         elapsed_ms,
     );
     if !anim.bits.is_null() {
-        std::ptr::copy_nonoverlapping(
-            anim.pixels.as_ptr(),
-            anim.bits,
-            anim.pixels.len(),
-        );
+        std::ptr::copy_nonoverlapping(anim.pixels.as_ptr(), anim.bits, anim.pixels.len());
     }
 
     let hdc_screen = GetDC(None);

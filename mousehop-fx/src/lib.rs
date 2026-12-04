@@ -20,7 +20,7 @@ pub use geometry::{
     ENTER_PORTAL_WINDOW_PX, EdgeSegment, Phase, PortalPoint, enter_segment_around_portal,
     enter_segment_from_layout, exit_segment_from_armed, exit_segment_from_position,
 };
-pub use render::{PULSE_MS, PORTAL_MS, STRIP_THICKNESS_PX};
+pub use render::{PORTAL_MS, PULSE_MS, STRIP_THICKNESS_PX};
 
 /// Fire-and-forget teleport overlay.
 pub trait TeleportFx: Send + Sync {
@@ -46,11 +46,7 @@ pub fn create() -> Arc<dyn TeleportFx> {
     {
         return linux::create();
     }
-    #[cfg(not(any(
-        windows,
-        target_os = "macos",
-        all(unix, not(target_os = "macos"))
-    )))]
+    #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_os = "macos")))))]
     {
         Arc::new(noop::NoopFx)
     }

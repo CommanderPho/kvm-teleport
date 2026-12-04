@@ -2133,12 +2133,7 @@ impl CaptureTask {
         result
     }
 
-    fn play_exit_fx(
-        &self,
-        capture: &InputCapture,
-        handle: CaptureHandle,
-        event: &CaptureEvent,
-    ) {
+    fn play_exit_fx(&self, capture: &InputCapture, handle: CaptureHandle, event: &CaptureEvent) {
         let CaptureEvent::Begin {
             cursor, outbound, ..
         } = event
@@ -2178,7 +2173,8 @@ impl CaptureTask {
                 }
             }
         };
-        let segment = enter_segment_around_portal(base, portal, mousehop_fx::ENTER_PORTAL_WINDOW_PX);
+        let segment =
+            enter_segment_around_portal(base, portal, mousehop_fx::ENTER_PORTAL_WINDOW_PX);
         self.teleport_fx.play(FxPhase::Enter, segment, portal);
     }
 
@@ -2446,7 +2442,8 @@ fn resolve_exit_fx(
     if let Some(cursor) = cursor {
         // Prefer the armed route that contains this crossing.
         if let Some(route) = match_armed_route(&armed, edge, cursor, outbound) {
-            let segment = exit_segment_from_armed(route.edge, route.start, route.end, route.coordinate);
+            let segment =
+                exit_segment_from_armed(route.edge, route.start, route.end, route.coordinate);
             let portal = PortalPoint::new(cursor.0, cursor.1);
             return (segment, portal);
         }

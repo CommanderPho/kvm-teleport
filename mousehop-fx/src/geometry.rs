@@ -58,12 +58,8 @@ impl EdgeSegment {
 
     pub fn portal_point(self, portal: PortalPoint) -> (i32, i32) {
         match self.edge {
-            DisplayEdge::Left | DisplayEdge::Right => {
-                (self.coordinate, self.clamp_cross(portal.y))
-            }
-            DisplayEdge::Top | DisplayEdge::Bottom => {
-                (self.clamp_cross(portal.x), self.coordinate)
-            }
+            DisplayEdge::Left | DisplayEdge::Right => (self.coordinate, self.clamp_cross(portal.y)),
+            DisplayEdge::Top | DisplayEdge::Bottom => (self.clamp_cross(portal.x), self.coordinate),
         }
     }
 }
@@ -97,7 +93,10 @@ pub fn exit_segment_from_armed(
 }
 
 /// Fallback whole-edge segment from a layout bounding box + edge.
-pub fn exit_segment_from_position(layout: &DisplayLayout, edge: DisplayEdge) -> Option<EdgeSegment> {
+pub fn exit_segment_from_position(
+    layout: &DisplayLayout,
+    edge: DisplayEdge,
+) -> Option<EdgeSegment> {
     let bounds = layout.bounds()?;
     let (start, end, coordinate) = match edge {
         DisplayEdge::Left => (bounds.y(), bounds.y() + bounds.height() as i32, bounds.x()),
@@ -146,7 +145,11 @@ pub fn enter_segment_from_layout(
     }
     // Fall back to a short window around the portal on the bounding edge.
     let whole = exit_segment_from_position(layout, edge)?;
-    Some(enter_segment_around_portal(whole, portal, ENTER_PORTAL_WINDOW_PX))
+    Some(enter_segment_around_portal(
+        whole,
+        portal,
+        ENTER_PORTAL_WINDOW_PX,
+    ))
 }
 
 /// Center a window of `half_width * 2` on the portal along an existing edge.
@@ -227,9 +230,6 @@ mod tests {
             end: 800,
             coordinate: 0,
         };
-        assert_eq!(
-            seg.portal_point(PortalPoint::new(500, 99)),
-            (500, 0)
-        );
+        assert_eq!(seg.portal_point(PortalPoint::new(500, 99)), (500, 0));
     }
 }

@@ -3,30 +3,28 @@
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsFd;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
-    globals::{registry_queue_init, GlobalListContents},
-    protocol::{
-        wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
-    },
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
 };
 
+use crate::TeleportFx;
 use crate::geometry::{EdgeSegment, Phase, PortalPoint};
 use crate::noop::NoopFx;
 use crate::render::{
-    frame_interval_ms, overlay_bounds, render_frame, total_duration_ms, OverlayBounds,
+    OverlayBounds, frame_interval_ms, overlay_bounds, render_frame, total_duration_ms,
 };
-use crate::TeleportFx;
 use input_event::display::DisplayEdge;
 
 struct PlayMsg {
