@@ -127,7 +127,10 @@ function Remove-StageFolder {
 
 Stop-MousehopLockingPaths -PathPrefixes @($exeFull, $stageFull)
 
-Write-Host "==> cargo build -p mousehop --release"
+# Embed the DEV-badged exe icon (assets/icons/ico/mousehop-DEV.ico) via
+# mousehop/build.rs. Untagged CI / plain cargo builds leave this unset.
+$env:MOUSEHOP_DEV_ICON = "1"
+Write-Host "==> cargo build -p mousehop --release (MOUSEHOP_DEV_ICON=$env:MOUSEHOP_DEV_ICON)"
 cargo build -p mousehop --release
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

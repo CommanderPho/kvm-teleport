@@ -273,12 +273,14 @@ cargo install --path . --force
 
 ```sh
 # Preferred: full local release build (creates a stable "Mousehop Dev"
-# signing identity if needed, vendors dylibs, syncs MousehopDev.app)
+# signing identity if needed, vendors dylibs, syncs MousehopDev.app).
+# Uses the DEV-badged app icon (assets/icons/png/mousehop-DEV-512.png);
+# tagged GitHub releases still build the production icon from the SVG.
 scripts/build-macos-release.sh
 
 # Or step by step:
 scripts/create-macos-dev-cert.sh   # once; idempotent
-scripts/makeicns.sh
+scripts/makeicns.sh ./assets/icons/png/mousehop-DEV-512.png   # or bare makeicns.sh for production
 (cd mousehop && cargo bundle --release)
 scripts/copy-macos-dylib.sh target/release/bundle/osx/Mousehop.app/Contents/MacOS/mousehop
 ```
@@ -457,6 +459,12 @@ cargo build --workspace
 # or
 cargo build -p mousehop --release
 ```
+
+For a runnable local/dev folder (exe + GTK DLLs + SVG pixbuf loader), use
+`scripts/build-windows-release.ps1`. That script sets `MOUSEHOP_DEV_ICON=1` so
+the staged `mousehop.exe` embeds the DEV-badged icon
+(`assets/icons/ico/mousehop-DEV.ico`). Plain `cargo build` and tagged GitHub
+releases leave the env unset and ship without that badge.
 
 `target\release\mousehop.exe` (and the debug build) need the GTK DLLs from
 `C:\gtk-build\gtk\x64\release\bin` on `PATH`, or copied next to the exe (as the
