@@ -731,6 +731,12 @@ impl InputCapture {
         self.capture.display_bounds()
     }
 
+    /// Full host display topology in capture coordinates, when the backend
+    /// can report it. Used for teleport edge-flash fallback geometry.
+    pub fn display_layout(&self) -> Option<DisplayLayout> {
+        self.capture.display_layout()
+    }
+
     /// Host's screen-space cursor position normalized to the host's
     /// own display bounds (each axis in 0..1, clamped). Returns
     /// `None` when the active backend can't report its own bounds.

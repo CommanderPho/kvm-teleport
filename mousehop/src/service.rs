@@ -238,14 +238,16 @@ impl Service {
         // input capture + emulation
         let capture_backend = config.capture_backend().map(|b| b.into());
         let conn_for_service = conn.sender_clone();
+        let teleport_fx = mousehop_fx::create();
         let capture = Capture::new(
             capture_backend,
             conn,
             config.release_bind(),
             config.release_threshold_px(),
+            teleport_fx.clone(),
         );
         let emulation_backend = config.emulation_backend().map(|b| b.into());
-        let emulation = Emulation::new(emulation_backend, listener);
+        let emulation = Emulation::new(emulation_backend, listener, teleport_fx);
         // Push the persisted authorized-peers table into the receive
         // pipeline so per-peer post-processing is applied from the
         // first incoming packet.

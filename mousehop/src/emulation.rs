@@ -9,6 +9,9 @@ use input_event::{
     display::{DisplayEdge, DisplayLayout},
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
+use mousehop_fx::{
+    Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout,
+};
 use mousehop_ipc::IncomingPeerConfig;
 use mousehop_proto::{
     CAP_SHARED_WORKSPACE, CAP_TRANSACTIONAL_HANDOVER, HandoverWarpStatus, HostInputState,
@@ -19,6 +22,7 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -195,6 +199,27 @@ fn entry_edge(pos: Position) -> DisplayEdge {
     }
 }
 
+/// Pick the display edge nearest to an absolute landing point.
+fn nearest_edge_for_point(layout: &DisplayLayout, x: i32, y: i32) -> DisplayEdge {
+    let Some(bounds) = layout.bounds() else {
+        return DisplayEdge::Left;
+    };
+    let left_d = (x - bounds.x()).unsigned_abs();
+    let right_d = (bounds.right() - 1 - x).unsigned_abs();
+    let top_d = (y - bounds.y()).unsigned_abs();
+    let bottom_d = (bounds.bottom() - 1 - y).unsigned_abs();
+    let min = left_d.min(right_d).min(top_d).min(bottom_d);
+    if min == left_d {
+        DisplayEdge::Left
+    } else if min == right_d {
+        DisplayEdge::Right
+    } else if min == top_d {
+        DisplayEdge::Top
+    } else {
+        DisplayEdge::Bottom
+    }
+}
+
 /// emulation handling events received from a listener
 pub(crate) struct Emulation {
     task: JoinHandle<()>,
@@ -324,6 +349,7 @@ impl Emulation {
     pub(crate) fn new(
         backend: Option<input_emulation::Backend>,
         listener: MousehopListener,
+        teleport_fx: Arc<dyn TeleportFx>,
     ) -> Self {
         let emulation_proxy = EmulationProxy::new(backend);
         let (request_tx, request_rx) = channel();
@@ -337,6 +363,7 @@ impl Emulation {
             incoming_peers: HashMap::new(),
             locked_hosts: HashSet::new(),
             latest_host_input_states: HashMap::new(),
+            teleport_fx,
         };
         let task = spawn_local(emulation_task.run());
         Self {
@@ -432,9 +459,26 @@ struct ListenTask {
     /// A generation number prevents a delayed Locked retry from overriding a
     /// newer Unlocked transition after recovery has completed.
     latest_host_input_states: HashMap<SocketAddr, (u32, HostInputState)>,
+    /// Soft edge pulse + portal flash after a successful enter warp.
+    teleport_fx: Arc<dyn TeleportFx>,
 }
 
 impl ListenTask {
+    fn play_enter_fx(
+        &self,
+        layout: Option<&DisplayLayout>,
+        edge: DisplayEdge,
+        portal: PortalPoint,
+    ) {
+        let Some(layout) = layout else {
+            return;
+        };
+        let Some(segment) = enter_segment_from_layout(layout, edge, portal) else {
+            return;
+        };
+        self.teleport_fx.play(FxPhase::Enter, segment, portal);
+    }
+
     fn post_processing_for_addr(&self, addr: SocketAddr) -> ReceivePostProcessing {
         self.addr_to_fingerprint
             .get(&addr)
@@ -723,6 +767,13 @@ impl ListenTask {
                                     .await
                                 {
                                     Some(EdgeWarpOutcome::Applied(layout)) => {
+                                        let edge =
+                                            nearest_edge_for_point(&layout, local_x, local_y);
+                                        self.play_enter_fx(
+                                            Some(&layout),
+                                            edge,
+                                            PortalPoint::new(local_x, local_y),
+                                        );
                                         (Some(layout), HandoverWarpStatus::Applied)
                                     }
                                     Some(EdgeWarpOutcome::Unsupported) => (
@@ -899,6 +950,11 @@ impl ListenTask {
                                         .await
                                     {
                                         Some(EdgeWarpOutcome::Applied(layout)) => {
+                                            let portal = layout
+                                                .project_fraction(edge, f64::from(cross_fraction))
+                                                .map(|(x, y)| PortalPoint::new(x, y))
+                                                .unwrap_or(PortalPoint::new(0, 0));
+                                            self.play_enter_fx(Some(&layout), edge, portal);
                                             (Some(layout), HandoverWarpStatus::Applied)
                                         }
                                         Some(EdgeWarpOutcome::Unsupported) => {
@@ -1264,10 +1320,20 @@ impl ListenTask {
                                     log::info!(
                                         "[cursor-pos] recv pos={pos:?} nx={nx:.3} ny={ny:.3} — projecting onto {edge:?} display contour"
                                     );
-                                    let _ = self
+                                    match self
                                         .emulation_proxy
                                         .warp_cursor_to_edge(edge, f64::from(cross_fraction))
-                                        .await;
+                                        .await
+                                    {
+                                        Some(EdgeWarpOutcome::Applied(layout)) => {
+                                            let portal = layout
+                                                .project_fraction(edge, f64::from(cross_fraction))
+                                                .map(|(x, y)| PortalPoint::new(x, y))
+                                                .unwrap_or(PortalPoint::new(0, 0));
+                                            self.play_enter_fx(Some(&layout), edge, portal);
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                             _ => {}

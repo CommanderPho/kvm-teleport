@@ -2254,6 +2254,7 @@ dependencies = [
  "log",
  "mdns-sd",
  "mousehop-cli",
+ "mousehop-fx",
  "mousehop-gtk",
  "mousehop-input-capture",
  "mousehop-input-emulation",
@@ -2289,6 +2290,22 @@ dependencies = [
  "mousehop-ipc",
  "thiserror 2.0.18",
  "tokio",
+]
+
+[[package]]
+name = "mousehop-fx"
+version = "0.18.0"
+dependencies = [
+ "log",
+ "memmap",
+ "mousehop-input-event",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "tempfile",
+ "wayland-client",
+ "wayland-protocols-wlr",
+ "windows 0.61.3",
 ]
 
 [[package]]
