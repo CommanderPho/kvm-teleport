@@ -573,6 +573,10 @@ port = 4252
 # are accepted for incoming traffic
 [authorized_fingerprints]
 "bc:05:ab:7a:a4:de:88:8c:2f:92:ac:bc:b8:49:b8:24:0d:44:b3:e6:a4:ef:d7:0b:6c:69:6d:77:53:0b:14:80" = "iridium"
+# Optional object form can set natural_scroll / mouse_sensitivity /
+# clipboard_receive per peer. On macOS, Natural scrolling from System
+# Settings is applied automatically for injected scroll; leave
+# natural_scroll = false unless you want an extra per-peer invert.
 
 # define a client on the right side with host name "iridium"
 [[clients]]

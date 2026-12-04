@@ -86,3 +86,25 @@ This ensures that
 - b) As soon as a virtual input enters another client, mousehop will stop receiving events,
 which ensures clients can only be controlled directly and not indirectly through other clients.
 
+## Scroll direction
+
+Capture backends normalize wheel/trackpad scroll to a **classic**
+(pre-natural) convention on the wire so peers share one sign language.
+
+On a **macOS receiver**, synthetic `CGEvent` scroll is *not* flipped by
+the OS Natural Scrolling setting the way a physical mouse or trackpad
+is. The macOS emulation backend therefore reads
+`com.apple.swipescrolldirection` and applies that flip itself. Win→mac
+mouse wheels (and any other classic-on-the-wire sender) then match
+System Settings → Mouse / Trackpad → Natural scrolling on the Mac.
+
+Mice vs trackpads: those two System Settings panes expose the same
+global preference — macOS does not natively split direction by device
+class. Discrete mouse ticks and continuous trackpad deltas both follow
+that single checkbox. Per-device helpers (Scroll Reverser, etc.) are
+outside Mousehop's view.
+
+The per-incoming-peer `natural_scroll` toggle is an *additional* invert
+on top of platform behavior. On macOS leave it off to follow System
+Settings; enable it only for a deliberate per-peer override.
+
