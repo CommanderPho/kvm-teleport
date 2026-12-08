@@ -15,7 +15,7 @@ use input_event::display::DisplayEdge;
 use input_event::workspace::{OutboundDir, RoutingSnapshot};
 use input_event::{Event, KeyboardEvent, PointerEvent, scancode};
 use local_channel::mpsc::{Receiver, Sender, channel};
-use mousehop_ipc::CrossingModifier;
+use mousehop_ipc::{ClientKeyMap, CrossingModifier, ModifierKey};
 use mousehop_proto::{
     CAP_ATOMIC_HANDOVER, CAP_SHARED_WORKSPACE, CAP_TRANSACTIONAL_HANDOVER, HandoverWarpStatus,
     HostInputState as ProtoHostInputState, LEAVE_HANDOVER, LEAVE_RELEASE_ONLY, ProtoEvent,
@@ -109,7 +109,7 @@ enum CaptureRequest {
         CaptureHandle,
         Position,
         CaptureType,
-        bool,
+        ClientKeyMap,
         Option<CrossingModifier>,
     ),
     /// destory a capture client
@@ -120,10 +120,10 @@ enum CaptureRequest {
     SetReleaseBind(Vec<scancode::Linux>),
     /// set the auto-release pixel threshold (macOS only). 0 disables.
     SetReleaseThreshold(u32),
-    /// Update the Command-to-Control alias stored for an outgoing
+    /// Update the Synergy-compatible modifier remap for an outgoing
     /// capture. A capture already in progress keeps its mapping until
     /// the next Begin so a configuration change cannot split a chord.
-    SetCommandAsCtrl(CaptureHandle, bool),
+    SetKeyMap(CaptureHandle, ClientKeyMap),
     /// Update the optional modifier gate for a client's next crossing.
     SetCrossingModifier(CaptureHandle, Option<CrossingModifier>),
     /// Replace the immutable spatial routing snapshot used on Begin.
@@ -159,7 +159,7 @@ impl Capture {
             release_bind: Rc::new(RefCell::new(release_bind)),
             release_threshold_px: Rc::new(RefCell::new(release_threshold_px)),
             state: Default::default(),
-            command_ctrl_mapper: Default::default(),
+            key_mapper: Default::default(),
             pending_input: Default::default(),
             pending_handover: None,
             pending_cross: None,
@@ -203,7 +203,7 @@ impl Capture {
         handle: CaptureHandle,
         pos: mousehop_ipc::Position,
         capture_type: CaptureType,
-        command_as_ctrl: bool,
+        key_map: ClientKeyMap,
         crossing_modifier: Option<CrossingModifier>,
     ) {
         let pos = to_capture_pos(pos);
@@ -212,7 +212,7 @@ impl Capture {
                 handle,
                 pos,
                 capture_type,
-                command_as_ctrl,
+                key_map,
                 crossing_modifier,
             ))
             .expect("channel closed");
@@ -244,10 +244,10 @@ impl Capture {
             .send(CaptureRequest::SetReleaseThreshold(threshold));
     }
 
-    pub(crate) fn set_command_as_ctrl(&self, handle: CaptureHandle, enabled: bool) {
+    pub(crate) fn set_key_map(&self, handle: CaptureHandle, key_map: ClientKeyMap) {
         let _ = self
             .request_tx
-            .send(CaptureRequest::SetCommandAsCtrl(handle, enabled));
+            .send(CaptureRequest::SetKeyMap(handle, key_map));
     }
 
     pub(crate) fn set_crossing_modifier(
@@ -357,57 +357,129 @@ fn crossing_gate_decision(
     }
 }
 
-#[derive(Clone, Debug, Default)]
-struct AliasSide {
-    physical_ctrl_down: bool,
-    physical_command_down: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeySide {
+    Left,
+    Right,
 }
 
-impl AliasSide {
-    fn logical_ctrl_down(&self) -> bool {
-        self.physical_ctrl_down || self.physical_command_down
-    }
+/// Physical source family for a modifier scancode. `AltGr` is Right Alt
+/// when the client's `key_map` remaps `altgr`; otherwise Right Alt is `Alt`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum SourceFamily {
+    Shift,
+    Ctrl,
+    Alt,
+    AltGr,
+    Meta,
+}
 
-    /// Update one physical source and return the new logical Ctrl
-    /// state only when it actually transitioned. This reference-like
-    /// state prevents Ctrl-up from being emitted while the other
-    /// physical source is still held.
-    fn update(&mut self, command: bool, down: bool) -> Option<bool> {
-        let before = self.logical_ctrl_down();
-        let source = if command {
-            &mut self.physical_command_down
-        } else {
-            &mut self.physical_ctrl_down
-        };
-        if *source == down {
-            return None;
+impl SourceFamily {
+    fn as_modifier_key(self) -> ModifierKey {
+        match self {
+            Self::Shift => ModifierKey::Shift,
+            Self::Ctrl => ModifierKey::Ctrl,
+            Self::Alt => ModifierKey::Alt,
+            Self::AltGr => ModifierKey::AltGr,
+            Self::Meta => ModifierKey::Meta,
         }
-        *source = down;
-        let after = self.logical_ctrl_down();
-        (before != after).then_some(after)
     }
 }
 
-/// Per-capture sender-side Command-to-Control alias. The peer sees
-/// ordinary evdev Control events, so no network protocol support is
-/// required on the receiver.
-#[derive(Clone, Debug, Default)]
-struct CommandCtrlMapper {
-    enabled: bool,
-    left: AliasSide,
-    right: AliasSide,
+fn scancode_for(target: ModifierKey, side: KeySide) -> scancode::Linux {
+    use scancode::Linux::{
+        KeyLeftAlt, KeyLeftCtrl, KeyLeftMeta, KeyLeftShift, KeyRightCtrl, KeyRightShift,
+        KeyRightalt, KeyRightmeta,
+    };
+    match (target.canonical(), side) {
+        (ModifierKey::Shift, KeySide::Left) => KeyLeftShift,
+        (ModifierKey::Shift, KeySide::Right) => KeyRightShift,
+        (ModifierKey::Ctrl, KeySide::Left) => KeyLeftCtrl,
+        (ModifierKey::Ctrl, KeySide::Right) => KeyRightCtrl,
+        (ModifierKey::Alt, KeySide::Left) => KeyLeftAlt,
+        (ModifierKey::Alt, KeySide::Right) | (ModifierKey::AltGr, _) => KeyRightalt,
+        (ModifierKey::Meta | ModifierKey::Super, KeySide::Left) => KeyLeftMeta,
+        (ModifierKey::Meta | ModifierKey::Super, KeySide::Right) => KeyRightmeta,
+    }
 }
 
-impl CommandCtrlMapper {
-    fn reset(&mut self, enabled: bool) {
+fn mask_for(key: ModifierKey) -> u32 {
+    match key.canonical() {
+        ModifierKey::Shift => SHIFT_MASK,
+        ModifierKey::Ctrl => CONTROL_MASK,
+        ModifierKey::Alt | ModifierKey::AltGr => ALT_MASK,
+        ModifierKey::Meta | ModifierKey::Super => MOD4_MASK,
+    }
+}
+
+fn classify_source(key: scancode::Linux, map: &ClientKeyMap) -> Option<(KeySide, SourceFamily)> {
+    use scancode::Linux::{
+        KeyLeftAlt, KeyLeftCtrl, KeyLeftMeta, KeyLeftShift, KeyRightCtrl, KeyRightShift,
+        KeyRightalt, KeyRightmeta,
+    };
+    match key {
+        KeyLeftShift => Some((KeySide::Left, SourceFamily::Shift)),
+        KeyRightShift => Some((KeySide::Right, SourceFamily::Shift)),
+        KeyLeftCtrl => Some((KeySide::Left, SourceFamily::Ctrl)),
+        KeyRightCtrl => Some((KeySide::Right, SourceFamily::Ctrl)),
+        KeyLeftAlt => Some((KeySide::Left, SourceFamily::Alt)),
+        KeyRightalt => {
+            // Prefer an explicit altgr remap for Right Alt when present.
+            let has_altgr = map.iter().any(|(k, _)| k == ModifierKey::AltGr);
+            if has_altgr {
+                Some((KeySide::Right, SourceFamily::AltGr))
+            } else {
+                Some((KeySide::Right, SourceFamily::Alt))
+            }
+        }
+        KeyLeftMeta => Some((KeySide::Left, SourceFamily::Meta)),
+        KeyRightmeta => Some((KeySide::Right, SourceFamily::Meta)),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct SideState {
+    /// Physical source families currently held on this side.
+    down: HashSet<SourceFamily>,
+}
+
+impl SideState {
+    fn logical_targets(&self, map: &ClientKeyMap) -> HashSet<ModifierKey> {
+        let mut targets = HashSet::new();
+        for source in &self.down {
+            if let Some(target) = map.resolve(source.as_modifier_key()) {
+                targets.insert(target.canonical());
+            }
+        }
+        targets
+    }
+}
+
+/// Sender-side Synergy-compatible modifier remap. Applied at wire send so
+/// `peer_pressed_keys` and Leave cleanup track the post-map stream. Empty
+/// maps are an exact passthrough.
+#[derive(Clone, Debug, Default)]
+struct ModifierKeyMapper {
+    map: ClientKeyMap,
+    left: SideState,
+    right: SideState,
+}
+
+impl ModifierKeyMapper {
+    fn reset(&mut self, map: ClientKeyMap) {
         *self = Self {
-            enabled,
+            map,
             ..Default::default()
         };
     }
 
+    fn active(&self) -> bool {
+        self.map.is_active()
+    }
+
     fn transform(&mut self, event: Event) -> Option<Event> {
-        if !self.enabled {
+        if !self.active() {
             return Some(event);
         }
 
@@ -421,9 +493,9 @@ impl CommandCtrlMapper {
                 locked,
                 group,
             }) => Some(Event::Keyboard(KeyboardEvent::Modifiers {
-                depressed: command_mask_as_ctrl(depressed),
-                latched: command_mask_as_ctrl(latched),
-                locked: command_mask_as_ctrl(locked),
+                depressed: remap_modifier_mask(depressed, &self.map),
+                latched: remap_modifier_mask(latched, &self.map),
+                locked: remap_modifier_mask(locked, &self.map),
                 group,
             })),
             other => Some(other),
@@ -431,47 +503,72 @@ impl CommandCtrlMapper {
     }
 
     fn transform_key(&mut self, time: u32, key: u32, state: u8) -> Option<Event> {
-        use scancode::Linux::{KeyLeftCtrl, KeyLeftMeta, KeyRightCtrl, KeyRightmeta};
-
-        let Ok(source) = scancode::Linux::try_from(key) else {
+        let Ok(source_code) = scancode::Linux::try_from(key) else {
             return Some(Event::Keyboard(KeyboardEvent::Key { time, key, state }));
         };
-        let down = state != 0;
-        let (side, command, target) = match source {
-            KeyLeftCtrl => (&mut self.left, false, KeyLeftCtrl),
-            KeyLeftMeta => (&mut self.left, true, KeyLeftCtrl),
-            KeyRightCtrl => (&mut self.right, false, KeyRightCtrl),
-            KeyRightmeta => (&mut self.right, true, KeyRightCtrl),
-            _ => return Some(Event::Keyboard(KeyboardEvent::Key { time, key, state })),
+        let Some((side, source)) = classify_source(source_code, &self.map) else {
+            return Some(Event::Keyboard(KeyboardEvent::Key { time, key, state }));
         };
 
-        side.update(command, down).map(|logical_down| {
-            Event::Keyboard(KeyboardEvent::Key {
+        let side_state = match side {
+            KeySide::Left => &mut self.left,
+            KeySide::Right => &mut self.right,
+        };
+        let before = side_state.logical_targets(&self.map);
+        let down = state != 0;
+        if down {
+            side_state.down.insert(source);
+        } else {
+            side_state.down.remove(&source);
+        }
+        let after = side_state.logical_targets(&self.map);
+
+        // Emit at most one key event for the target that transitioned.
+        // Multiple sources collapsing onto one target are coalesced so a
+        // shared logical key stays down until every mapped source is up.
+        let added: Vec<_> = after.difference(&before).copied().collect();
+        let removed: Vec<_> = before.difference(&after).copied().collect();
+        match (added.as_slice(), removed.as_slice()) {
+            ([target], []) => Some(Event::Keyboard(KeyboardEvent::Key {
                 time,
-                key: target as u32,
-                state: u8::from(logical_down),
-            })
-        })
+                key: scancode_for(*target, side) as u32,
+                state: 1,
+            })),
+            ([], [target]) => Some(Event::Keyboard(KeyboardEvent::Key {
+                time,
+                key: scancode_for(*target, side) as u32,
+                state: 0,
+            })),
+            ([new_target], [old_target]) => {
+                // Swap within one physical press: release old then press new.
+                // Callers only accept one event; prefer the down of the new
+                // target and rely on Leave cleanup for any stranded up.
+                // In practice Synergy maps are 1:1 so this path is rare.
+                let _ = old_target;
+                Some(Event::Keyboard(KeyboardEvent::Key {
+                    time,
+                    key: scancode_for(*new_target, side) as u32,
+                    state: 1,
+                }))
+            }
+            _ => None,
+        }
     }
 
-    /// Clear alias state and return the logical Ctrl keys that still
-    /// need an up event. Raw Meta/Ctrl keys must not also be flushed:
-    /// that would either leak Meta-up or release a colliding Ctrl too
-    /// early on the receiver.
     #[cfg(test)]
     fn take_releases(&mut self) -> Vec<scancode::Linux> {
-        if !self.enabled {
+        if !self.active() {
             return Vec::new();
         }
-        let mut releases = Vec::with_capacity(2);
-        if self.left.logical_ctrl_down() {
-            releases.push(scancode::Linux::KeyLeftCtrl);
+        let mut releases = Vec::new();
+        for target in self.left.logical_targets(&self.map) {
+            releases.push(scancode_for(target, KeySide::Left));
         }
-        if self.right.logical_ctrl_down() {
-            releases.push(scancode::Linux::KeyRightCtrl);
+        for target in self.right.logical_targets(&self.map) {
+            releases.push(scancode_for(target, KeySide::Right));
         }
-        self.left = AliasSide::default();
-        self.right = AliasSide::default();
+        self.left = SideState::default();
+        self.right = SideState::default();
         releases
     }
 
@@ -480,36 +577,40 @@ impl CommandCtrlMapper {
         &mut self,
         raw_pressed: impl IntoIterator<Item = scancode::Linux>,
     ) -> Vec<scancode::Linux> {
-        if !self.enabled {
+        if !self.active() {
             return raw_pressed.into_iter().collect();
         }
         let mut releases: Vec<_> = raw_pressed
             .into_iter()
-            .filter(|key| !is_ctrl_or_command(*key))
+            .filter(|key| classify_source(*key, &self.map).is_none())
             .collect();
         releases.extend(self.take_releases());
         releases
     }
 }
 
-fn command_mask_as_ctrl(mask: u32) -> u32 {
-    let had_command = mask & MOD4_MASK != 0;
-    let mut mapped = mask & !MOD4_MASK;
-    if had_command {
-        mapped |= CONTROL_MASK;
+fn remap_modifier_mask(mask: u32, map: &ClientKeyMap) -> u32 {
+    if !map.is_active() {
+        return mask;
     }
-    mapped
-}
-
-#[cfg(test)]
-fn is_ctrl_or_command(key: scancode::Linux) -> bool {
-    matches!(
-        key,
-        scancode::Linux::KeyLeftCtrl
-            | scancode::Linux::KeyRightCtrl
-            | scancode::Linux::KeyLeftMeta
-            | scancode::Linux::KeyRightmeta
-    )
+    let sources = [
+        (SHIFT_MASK, ModifierKey::Shift),
+        (CONTROL_MASK, ModifierKey::Ctrl),
+        (ALT_MASK, ModifierKey::Alt),
+        (MOD4_MASK, ModifierKey::Meta),
+    ];
+    // Preserve unrelated bits (Caps, Mod2, Mod3, Mod5, …).
+    let mut out = mask & !(SHIFT_MASK | CONTROL_MASK | ALT_MASK | MOD4_MASK);
+    // Rebuild mapped modifier bits. Multiple sources may OR into one target.
+    for (bit, source) in sources {
+        if mask & bit == 0 {
+            continue;
+        }
+        if let Some(target) = map.resolve(source) {
+            out |= mask_for(target);
+        }
+    }
+    out
 }
 
 fn update_peer_pressed_keys(pressed: &mut HashSet<scancode::Linux>, event: &Event) {
@@ -579,8 +680,8 @@ impl PendingInput {
     /// Apply sender-side aliases only as events leave the Ack gate. The mapper
     /// snapshot lets the caller roll back a wire-visible transition if its
     /// send fails, so release cleanup reflects what the peer actually saw.
-    /// Alias collision events that produce no wire event remain committed.
-    fn pop_mapped(&mut self, mapper: &mut CommandCtrlMapper) -> Option<(Event, CommandCtrlMapper)> {
+    /// Remap collision events that produce no wire event remain committed.
+    fn pop_mapped(&mut self, mapper: &mut ModifierKeyMapper) -> Option<(Event, ModifierKeyMapper)> {
         while let Some(event) = self.events.pop_front() {
             let mapper_before = mapper.clone();
             if let Some(mapped) = mapper.transform(event) {
@@ -591,7 +692,7 @@ impl PendingInput {
     }
 
     #[cfg(test)]
-    fn drain_mapped(&mut self, mapper: &mut CommandCtrlMapper) -> Vec<Event> {
+    fn drain_mapped(&mut self, mapper: &mut ModifierKeyMapper) -> Vec<Event> {
         let mut mapped = Vec::new();
         while let Some((event, _)) = self.pop_mapped(mapper) {
             mapped.push(event);
@@ -600,12 +701,12 @@ impl PendingInput {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct CaptureRegistration {
     handle: CaptureHandle,
     pos: Position,
     capture_type: CaptureType,
-    command_as_ctrl: bool,
+    key_map: ClientKeyMap,
     crossing_modifier: Option<CrossingModifier>,
 }
 
@@ -634,7 +735,7 @@ struct CaptureTask {
     release_threshold_px: Rc<RefCell<u32>>,
     request_rx: Receiver<CaptureRequest>,
     state: State,
-    command_ctrl_mapper: CommandCtrlMapper,
+    key_mapper: ModifierKeyMapper,
     pending_input: PendingInput,
     /// Exact Enter transaction being retried until the matching Ack arrives.
     pending_handover: Option<PendingHandover>,
@@ -737,14 +838,14 @@ impl CaptureTask {
         handle: CaptureHandle,
         pos: Position,
         capture_type: CaptureType,
-        command_as_ctrl: bool,
+        key_map: ClientKeyMap,
         crossing_modifier: Option<CrossingModifier>,
     ) {
         self.captures.push(CaptureRegistration {
             handle,
             pos,
             capture_type,
-            command_as_ctrl,
+            key_map,
             crossing_modifier,
         });
     }
@@ -808,20 +909,21 @@ impl CaptureTask {
             .capture_type
     }
 
-    fn command_as_ctrl(&self, handle: CaptureHandle) -> bool {
+    fn key_map(&self, handle: CaptureHandle) -> ClientKeyMap {
         self.captures
             .iter()
             .find(|capture| capture.handle == handle)
-            .is_some_and(|capture| capture.command_as_ctrl)
+            .map(|capture| capture.key_map.clone())
+            .unwrap_or_default()
     }
 
-    fn set_command_as_ctrl(&mut self, handle: CaptureHandle, enabled: bool) {
+    fn set_key_map(&mut self, handle: CaptureHandle, key_map: ClientKeyMap) {
         if let Some(capture) = self
             .captures
             .iter_mut()
             .find(|capture| capture.handle == handle)
         {
-            capture.command_as_ctrl = enabled;
+            capture.key_map = key_map;
         }
     }
 
@@ -921,14 +1023,13 @@ impl CaptureTask {
         handle: CaptureHandle,
         session: ConnectionSession,
     ) -> bool {
-        while let Some((event, mapper_before)) =
-            self.pending_input.pop_mapped(&mut self.command_ctrl_mapper)
+        while let Some((event, mapper_before)) = self.pending_input.pop_mapped(&mut self.key_mapper)
         {
             let wire_event = self.scoped_input(event.clone());
             match self.conn.send_on_session(wire_event, handle, session).await {
                 Ok(()) => update_peer_pressed_keys(&mut self.peer_pressed_keys, &event),
                 Err(e) => {
-                    self.command_ctrl_mapper = mapper_before;
+                    self.key_mapper = mapper_before;
                     log::warn!("failed to flush input queued before Ack for client {handle}: {e}");
                     return false;
                 }
@@ -1057,8 +1158,8 @@ impl CaptureTask {
                 tokio::select! {
                     r = self.request_rx.recv() => match r.expect("channel closed") {
                         CaptureRequest::Reenable => break,
-                        CaptureRequest::Create(h, p, t, command_as_ctrl, crossing_modifier) => {
-                            self.add_capture(h, p, t, command_as_ctrl, crossing_modifier)
+                        CaptureRequest::Create(h, p, t, key_map, crossing_modifier) => {
+                            self.add_capture(h, p, t, key_map, crossing_modifier)
                         }
                         CaptureRequest::Destroy(h) => self.remove_capture(h),
                         CaptureRequest::ReleaseForHandover(completion) => {
@@ -1072,8 +1173,8 @@ impl CaptureTask {
                         CaptureRequest::SetReleaseThreshold(threshold) => {
                             *self.release_threshold_px.borrow_mut() = threshold;
                         }
-                        CaptureRequest::SetCommandAsCtrl(handle, enabled) => {
-                            self.set_command_as_ctrl(handle, enabled);
+                        CaptureRequest::SetKeyMap(handle, key_map) => {
+                            self.set_key_map(handle, key_map);
                         }
                         CaptureRequest::SetSpatialRouting {
                             local_fingerprint,
@@ -1543,8 +1644,8 @@ impl CaptureTask {
                         let _ = completion.send(result.is_ok());
                         result?;
                     },
-                    CaptureRequest::Create(h, p, t, command_as_ctrl, crossing_modifier) => {
-                        self.add_capture(h, p, t, command_as_ctrl, crossing_modifier);
+                    CaptureRequest::Create(h, p, t, key_map, crossing_modifier) => {
+                        self.add_capture(h, p, t, key_map, crossing_modifier);
                         capture.create(h, p).await?;
                         capture
                             .set_crossing_modifier(p, self.crossing_modifier_at(p))
@@ -1591,8 +1692,8 @@ impl CaptureTask {
                         *self.release_threshold_px.borrow_mut() = threshold;
                         capture.set_release_threshold(threshold);
                     }
-                    CaptureRequest::SetCommandAsCtrl(handle, enabled) => {
-                        self.set_command_as_ctrl(handle, enabled);
+                    CaptureRequest::SetKeyMap(handle, key_map) => {
+                        self.set_key_map(handle, key_map);
                     }
                     CaptureRequest::SetCrossingModifier(handle, modifier) => {
                         let pos = self.try_get_pos(handle);
@@ -1845,11 +1946,8 @@ impl CaptureTask {
                 }
             }
             // Snapshot the mapping for this capture session. A config
-            // change mid-chord is deliberately deferred until the next
-            // Begin, and hand-edited settings are ignored off macOS so
-            // Linux Super never changes meaning unexpectedly.
-            let command_as_ctrl = cfg!(target_os = "macos") && self.command_as_ctrl(handle);
-            self.command_ctrl_mapper.reset(command_as_ctrl);
+            // change mid-chord is deliberately deferred until the next Begin.
+            self.key_mapper.reset(self.key_map(handle));
             let changed_client = self.active_client.replace(handle) != Some(handle);
             // Use the exact session whose Hello readiness was checked above.
             // If it is replaced during one of the preceding async cleanup
@@ -1953,8 +2051,8 @@ impl CaptureTask {
                     (pending.enter.clone(), None)
                 }
                 State::Sending => {
-                    let mapper_before = self.command_ctrl_mapper.clone();
-                    let Some(mapped) = self.command_ctrl_mapper.transform(e.clone()) else {
+                    let mapper_before = self.key_mapper.clone();
+                    let Some(mapped) = self.key_mapper.transform(e.clone()) else {
                         // A second physical source (e.g. Command while
                         // Ctrl is already held) did not change the
                         // logical key state, so there is nothing to send.
@@ -1984,7 +2082,7 @@ impl CaptureTask {
             .await
         {
             if let Some(mapper_before) = mapper_before_send {
-                self.command_ctrl_mapper = mapper_before;
+                self.key_mapper = mapper_before;
             }
             const DUR: Duration = Duration::from_millis(500);
             debounce!(PREV_LOG, DUR, log::warn!("releasing capture: {e}"));
@@ -2128,7 +2226,7 @@ impl CaptureTask {
             .retain(|_, pending| pending.handle != handle || pending.session != session);
         self.state = State::WaitingForAck;
         self.peer_pressed_keys.clear();
-        self.command_ctrl_mapper.reset(false);
+        self.key_mapper.reset(ClientKeyMap::default());
         true
     }
 
@@ -2251,7 +2349,7 @@ impl CaptureTask {
         self.peer_pressed_keys.clear();
         // Keep neither source state nor the previous session's mapping after
         // Leave; the next Begin snapshots both from scratch.
-        self.command_ctrl_mapper.reset(false);
+        self.key_mapper.reset(ClientKeyMap::default());
     }
 
     fn start_user_activity(&mut self) {
@@ -2381,7 +2479,7 @@ impl<T> Drop for DropGuard<T> {
 }
 
 #[cfg(test)]
-mod command_ctrl_tests {
+mod key_map_tests {
     use super::*;
     use scancode::Linux::{
         KeyA, KeyLeftAlt, KeyLeftCtrl, KeyLeftMeta, KeyLeftShift, KeyRightCtrl, KeyRightShift,
@@ -2411,7 +2509,7 @@ mod command_ctrl_tests {
             release_threshold_px: Default::default(),
             request_rx,
             state: State::WaitingForAck,
-            command_ctrl_mapper: Default::default(),
+            key_mapper: Default::default(),
             pending_input: Default::default(),
             pending_handover: None,
             pending_cross: None,
@@ -2452,7 +2550,8 @@ mod command_ctrl_tests {
         task.pending_leaves
             .insert(pending_leave.key(), pending_leave);
         assert!(task.pending_input.push(key(KeyA, 1)));
-        task.command_ctrl_mapper.reset(true);
+        task.key_mapper
+            .reset(ClientKeyMap::command_as_ctrl_example());
         task.peer_pressed_keys.insert(KeyA);
 
         assert!(!task.clear_failed_session(8, 11));
@@ -2460,7 +2559,7 @@ mod command_ctrl_tests {
         assert_eq!(task.active_client, Some(7));
         assert_eq!(task.state, State::Sending);
         assert!(!task.pending_input.events.is_empty());
-        assert!(task.command_ctrl_mapper.enabled);
+        assert!(task.key_mapper.active());
         assert!(task.peer_pressed_keys.contains(&KeyA));
 
         assert!(task.clear_failed_session(7, 11));
@@ -2471,7 +2570,7 @@ mod command_ctrl_tests {
         assert!(task.pending_leaves.is_empty());
         assert_eq!(task.state, State::WaitingForAck);
         assert!(task.pending_input.events.is_empty());
-        assert!(!task.command_ctrl_mapper.enabled);
+        assert!(!task.key_mapper.active());
         assert!(task.peer_pressed_keys.is_empty());
     }
 
@@ -2577,8 +2676,20 @@ mod command_ctrl_tests {
     #[test]
     fn removing_one_same_edge_handle_keeps_position_registration() {
         let mut task = capture_task(Some(7));
-        task.add_capture(7, Position::Right, CaptureType::Default, false, None);
-        task.add_capture(8, Position::Right, CaptureType::EnterOnly, false, None);
+        task.add_capture(
+            7,
+            Position::Right,
+            CaptureType::Default,
+            ClientKeyMap::default(),
+            None,
+        );
+        task.add_capture(
+            8,
+            Position::Right,
+            CaptureType::EnterOnly,
+            ClientKeyMap::default(),
+            None,
+        );
 
         task.remove_capture(8);
 
@@ -2590,8 +2701,20 @@ mod command_ctrl_tests {
     #[test]
     fn removing_default_clears_metadata_even_when_enter_only_remains() {
         let mut task = capture_task(Some(7));
-        task.add_capture(7, Position::Right, CaptureType::Default, false, None);
-        task.add_capture(8, Position::Right, CaptureType::EnterOnly, false, None);
+        task.add_capture(
+            7,
+            Position::Right,
+            CaptureType::Default,
+            ClientKeyMap::default(),
+            None,
+        );
+        task.add_capture(
+            8,
+            Position::Right,
+            CaptureType::EnterOnly,
+            ClientKeyMap::default(),
+            None,
+        );
 
         let removed_type = task.get_type(7);
         task.active_client = None;
@@ -2604,8 +2727,20 @@ mod command_ctrl_tests {
     #[test]
     fn removing_inactive_same_edge_registration_preserves_active_default_metadata() {
         let mut task = capture_task(Some(7));
-        task.add_capture(7, Position::Right, CaptureType::Default, false, None);
-        task.add_capture(8, Position::Right, CaptureType::EnterOnly, false, None);
+        task.add_capture(
+            7,
+            Position::Right,
+            CaptureType::Default,
+            ClientKeyMap::default(),
+            None,
+        );
+        task.add_capture(
+            8,
+            Position::Right,
+            CaptureType::EnterOnly,
+            ClientKeyMap::default(),
+            None,
+        );
 
         let removed_type = task.get_type(8);
         task.remove_capture(8);
@@ -2616,7 +2751,13 @@ mod command_ctrl_tests {
     #[test]
     fn removed_handle_metadata_is_ignored_without_position_lookup_panic() {
         let mut task = capture_task(None);
-        task.add_capture(7, Position::Right, CaptureType::Default, false, None);
+        task.add_capture(
+            7,
+            Position::Right,
+            CaptureType::Default,
+            ClientKeyMap::default(),
+            None,
+        );
         task.remove_capture(7);
 
         assert_eq!(task.try_get_pos(7), None);
@@ -2740,7 +2881,7 @@ mod command_ctrl_tests {
             7,
             Position::Right,
             CaptureType::Default,
-            false,
+            ClientKeyMap::default(),
             Some(CrossingModifier::Alt),
         );
         assert_eq!(task.crossing_modifier(7), Some(CrossingModifier::Alt));
@@ -2761,7 +2902,7 @@ mod command_ctrl_tests {
 
     #[test]
     fn disabled_mapper_is_an_exact_passthrough() {
-        let mut mapper = CommandCtrlMapper::default();
+        let mut mapper = ModifierKeyMapper::default();
         assert_eq!(
             mapper.transform(key(KeyLeftMeta, 1)),
             Some(key(KeyLeftMeta, 1))
@@ -2777,8 +2918,8 @@ mod command_ctrl_tests {
 
     #[test]
     fn maps_left_and_right_command_to_same_side_control() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
 
         assert_eq!(
             mapper.transform(key(KeyLeftMeta, 1)),
@@ -2800,9 +2941,57 @@ mod command_ctrl_tests {
     }
 
     #[test]
+    fn synergy_style_ctrl_meta_swap() {
+        use mousehop_ipc::ModifierTarget;
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(
+            ClientKeyMap::new(HashMap::from([
+                (ModifierKey::Ctrl, ModifierTarget::Meta),
+                (ModifierKey::Meta, ModifierTarget::Ctrl),
+            ]))
+            .normalized()
+            .expect("valid swap"),
+        );
+
+        assert_eq!(
+            mapper.transform(key(KeyLeftCtrl, 1)),
+            Some(key(KeyLeftMeta, 1))
+        );
+        assert_eq!(
+            mapper.transform(key(KeyLeftMeta, 1)),
+            Some(key(KeyLeftCtrl, 1))
+        );
+        assert_eq!(
+            mapper.transform(key(KeyLeftCtrl, 0)),
+            Some(key(KeyLeftMeta, 0))
+        );
+        assert_eq!(
+            mapper.transform(key(KeyLeftMeta, 0)),
+            Some(key(KeyLeftCtrl, 0))
+        );
+    }
+
+    #[test]
+    fn synergy_none_suppresses_source() {
+        use mousehop_ipc::ModifierTarget;
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::new(HashMap::from([(
+            ModifierKey::Super,
+            ModifierTarget::None,
+        )])));
+
+        assert_eq!(mapper.transform(key(KeyLeftMeta, 1)), None);
+        assert_eq!(mapper.transform(key(KeyLeftMeta, 0)), None);
+        assert_eq!(
+            mapper.transform(key(KeyLeftCtrl, 1)),
+            Some(key(KeyLeftCtrl, 1))
+        );
+    }
+
+    #[test]
     fn physical_control_and_command_share_one_logical_press() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
 
         // Physical Ctrl first: Command adds a source but no second down;
         // releasing Ctrl cannot release the still-held Command alias.
@@ -2817,7 +3006,7 @@ mod command_ctrl_tests {
             Some(key(KeyLeftCtrl, 0))
         );
 
-        mapper.reset(true);
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
         // Same guarantee in the opposite press and release order.
         assert_eq!(
             mapper.transform(key(KeyLeftMeta, 1)),
@@ -2833,8 +3022,8 @@ mod command_ctrl_tests {
 
     #[test]
     fn left_and_right_aliases_are_independent() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
 
         assert_eq!(
             mapper.transform(key(KeyLeftMeta, 1)),
@@ -2856,8 +3045,8 @@ mod command_ctrl_tests {
 
     #[test]
     fn duplicate_and_unmatched_alias_events_do_not_change_logical_state() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
 
         assert_eq!(mapper.transform(key(KeyLeftMeta, 0)), None);
         assert_eq!(
@@ -2874,8 +3063,8 @@ mod command_ctrl_tests {
 
     #[test]
     fn modifier_masks_alias_mod4_to_control_and_preserve_other_bits() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
         let shift = 1 << 0;
         let lock = 1 << 1;
         let alt = 1 << 3;
@@ -2896,13 +3085,19 @@ mod command_ctrl_tests {
 
         // An existing physical Control bit naturally collides into the
         // same single logical bit rather than being toggled away.
-        assert_eq!(command_mask_as_ctrl(CONTROL_MASK | MOD4_MASK), CONTROL_MASK);
+        assert_eq!(
+            remap_modifier_mask(
+                CONTROL_MASK | MOD4_MASK,
+                &ClientKeyMap::command_as_ctrl_example()
+            ),
+            CONTROL_MASK
+        );
     }
 
     #[test]
     fn release_cleanup_emits_one_logical_up_and_clears_state() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
         assert_eq!(
             mapper.transform(key(KeyLeftMeta, 1)),
             Some(key(KeyLeftCtrl, 1))
@@ -2918,13 +3113,13 @@ mod command_ctrl_tests {
 
     #[test]
     fn reset_drops_stale_source_state_for_the_next_capture() {
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
         assert_eq!(
             mapper.transform(key(KeyLeftMeta, 1)),
             Some(key(KeyLeftCtrl, 1))
         );
-        mapper.reset(true);
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
         assert_eq!(mapper.transform(key(KeyLeftMeta, 0)), None);
     }
 
@@ -2943,7 +3138,7 @@ mod command_ctrl_tests {
             assert!(pending.push(event));
         }
 
-        let mut mapper = CommandCtrlMapper::default();
+        let mut mapper = ModifierKeyMapper::default();
         assert_eq!(pending.drain_mapped(&mut mapper), expected);
         assert!(pending.events.is_empty());
     }
@@ -2967,8 +3162,8 @@ mod command_ctrl_tests {
             assert!(pending.push(event));
         }
 
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
         assert_eq!(
             pending.drain_mapped(&mut mapper),
             vec![
@@ -2989,8 +3184,8 @@ mod command_ctrl_tests {
         assert!(pending.push(key(KeyLeftMeta, 1)));
         assert!(pending.push(key(KeyLeftMeta, 0)));
 
-        let mut mapper = CommandCtrlMapper::default();
-        mapper.reset(true);
+        let mut mapper = ModifierKeyMapper::default();
+        mapper.reset(ClientKeyMap::command_as_ctrl_example());
 
         // The down reached the peer.
         let (down, _) = pending.pop_mapped(&mut mapper).expect("mapped down");
@@ -3042,7 +3237,7 @@ mod command_ctrl_tests {
             dy: 9.0,
         })));
 
-        let mut mapper = CommandCtrlMapper::default();
+        let mut mapper = ModifierKeyMapper::default();
         assert_eq!(
             pending.drain_mapped(&mut mapper),
             vec![

@@ -8,7 +8,8 @@ use std::{
 use slab::Slab;
 
 use mousehop_ipc::{
-    ClientConfig, ClientHandle, ClientState, ConnectionMode, CrossingModifier, IfaceKind, Position,
+    ClientConfig, ClientHandle, ClientKeyMap, ClientState, ConnectionMode, CrossingModifier,
+    IfaceKind, Position,
 };
 
 use crate::config::ConfigClient;
@@ -38,7 +39,7 @@ impl ClientManager {
             mode: config_client.mode,
             network_locks: config_client.network_locks,
             clipboard_send: config_client.clipboard_send,
-            command_as_ctrl: config_client.command_as_ctrl,
+            key_map: config_client.key_map,
             require_crossing_modifier: config_client.require_crossing_modifier,
             crossing_modifier: config_client.crossing_modifier,
         };
@@ -365,24 +366,24 @@ impl ClientManager {
         }
     }
 
-    /// Update the macOS Command-to-Control alias for an outgoing
+    /// Replace the Synergy-compatible modifier remap for an outgoing
     /// client. Returns `true` only when the value changed.
-    pub(crate) fn set_command_as_ctrl(&self, handle: ClientHandle, enabled: bool) -> bool {
+    pub(crate) fn set_key_map(&self, handle: ClientHandle, key_map: ClientKeyMap) -> bool {
         match self.clients.borrow_mut().get_mut(handle as usize) {
-            Some((c, _)) if c.command_as_ctrl != enabled => {
-                c.command_as_ctrl = enabled;
+            Some((c, _)) if c.key_map != key_map => {
+                c.key_map = key_map;
                 true
             }
             _ => false,
         }
     }
 
-    pub(crate) fn command_as_ctrl(&self, handle: ClientHandle) -> bool {
+    pub(crate) fn key_map(&self, handle: ClientHandle) -> ClientKeyMap {
         self.clients
             .borrow()
             .get(handle as usize)
-            .map(|(c, _)| c.command_as_ctrl)
-            .unwrap_or(false)
+            .map(|(c, _)| c.key_map.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_require_crossing_modifier(
@@ -667,7 +668,7 @@ mod tests {
             mode: ConnectionMode::Auto,
             network_locks: HashMap::new(),
             clipboard_send: false,
-            command_as_ctrl: false,
+            key_map: ClientKeyMap::default(),
             require_crossing_modifier: false,
             crossing_modifier: CrossingModifier::default(),
         });
@@ -772,14 +773,15 @@ mod tests {
     }
 
     #[test]
-    fn command_as_ctrl_setter_reports_only_changes() {
+    fn key_map_setter_reports_only_changes() {
         let (cm, h) = manager_with_ips(&[]);
-        assert!(!cm.command_as_ctrl(h));
-        assert!(cm.set_command_as_ctrl(h, true));
-        assert!(cm.command_as_ctrl(h));
-        assert!(!cm.set_command_as_ctrl(h, true));
-        assert!(cm.set_command_as_ctrl(h, false));
-        assert!(!cm.command_as_ctrl(h));
+        assert!(cm.key_map(h).is_empty());
+        let map = ClientKeyMap::command_as_ctrl_example();
+        assert!(cm.set_key_map(h, map.clone()));
+        assert!(cm.key_map(h).is_command_as_ctrl_example());
+        assert!(!cm.set_key_map(h, map));
+        assert!(cm.set_key_map(h, ClientKeyMap::default()));
+        assert!(cm.key_map(h).is_empty());
     }
 
     #[test]
