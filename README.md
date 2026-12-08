@@ -88,6 +88,7 @@ It can be used as a remote control for any device supported by Mousehop.
 - Download the `.dmg` for your Mac (Intel or Apple Silicon) from the releases page
 - Open the `.dmg` and drag `Mousehop.app` into `Applications`
 - Launch the app — release builds are signed with a Developer ID and notarized by Apple, so it opens with no Gatekeeper prompt
+- After a local release build (`scripts/build-macos-release.sh`), `scripts/install-macos.sh` syncs `MousehopDev.app` into `~/bin/MousehopDev.app` (stable path for Accessibility / Input Monitoring grants)
 - Use the menu bar item to open the settings window or quit Mousehop. Bundled macOS builds run as a menu bar app and do not keep a Dock icon visible.
 - Grant accessibility permissions in System Settings
 - While this Mac is controlling a peer, Mousehop automatically keeps macOS from starting the idle screen saver or turning off the display. The keep-awake assertion ends as soon as the cursor returns to this Mac.
@@ -288,10 +289,19 @@ scripts/copy-macos-dylib.sh target/release/bundle/osx/Mousehop.app/Contents/MacO
 
 The finished app is at `target/release/bundle/osx/Mousehop.app`; the Build Exe task also syncs it to `MousehopDev.app` at the repo root.
 
-**Stable local signing (TCC).** Ad-hoc signatures (`codesign -s -`) pin Accessibility / Input Monitoring grants to a per-build cdhash, so every rebuild looks like a new app. `scripts/create-macos-dev-cert.sh` installs a self-signed **"Mousehop Dev"** identity in your login keychain; `copy-macos-dylib.sh` prefers that identity when present. After the first signed build, re-enable Mousehop once under System Settings → Privacy & Security → Accessibility (old ad-hoc grants do not transfer). Later rebuilds keep the grant. Verify with:
+To install the local release for daily use:
 
 ```sh
-codesign -d -r- MousehopDev.app
+scripts/build-macos-release.sh
+scripts/install-macos.sh
+```
+
+That syncs `MousehopDev.app` into `~/bin/MousehopDev.app`. The **Deploy and Run Exe** action button builds, installs there, and launches with `open` (detached).
+
+**Stable local signing (TCC).** Ad-hoc signatures (`codesign -s -`) pin Accessibility / Input Monitoring grants to a per-build cdhash, so every rebuild looks like a new app. `scripts/create-macos-dev-cert.sh` installs a self-signed **"Mousehop Dev"** identity in your login keychain; `copy-macos-dylib.sh` prefers that identity when present. After the first signed build, re-enable Mousehop once under System Settings → Privacy & Security → Accessibility (old ad-hoc grants do not transfer). Later rebuilds keep the grant. Prefer launching from `~/bin/MousehopDev.app` after install so grants stay on one path. Verify with:
+
+```sh
+codesign -d -r- ~/bin/MousehopDev.app
 # expect: certificate leaf = H"…", not cdhash
 ```
 </details>
