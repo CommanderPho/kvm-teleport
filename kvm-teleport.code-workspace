@@ -211,6 +211,14 @@
 					"command": "workbench.action.tasks.runTask",
 					"args": ["Launch mousehop (current platform)"]
 				},
+				{
+					"name": "Deploy and Run Exe",
+					"color": "#FFB86C",
+					"tooltip": "Build/stage if needed, install to %USERPROFILE%\\bin, launch that exe (Windows)",
+					"useVsCodeApi": true,
+					"command": "workbench.action.tasks.runTask",
+					"args": ["Deploy and run mousehop (Windows)"]
+				},
 			],
 			"defaultColor": "white",
 			"reloadButton": "↻",
@@ -361,6 +369,38 @@
 					"clear": false
 				},
 				"detail": "Launch from final path with debug logging; live-tail panic.log + gui/daemon logs (crashes are written to panic.log)"
+			},
+			{
+				"label": "Deploy and run mousehop (Windows)",
+				"type": "shell",
+				"command": "echo 'Deploy and run mousehop (Windows) is Windows-only' >&2; exit 1",
+				"windows": {
+					"command": "$ErrorActionPreference='Stop'; & '${workspaceFolder}\\scripts\\build-windows-release.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & '${workspaceFolder}\\scripts\\install-windows.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $exe = Join-Path $env:USERPROFILE 'bin\\mousehop.exe'; if (-not (Test-Path -LiteralPath $exe)) { Write-Error \"missing $exe after install\"; exit 1 }; $wd = Split-Path -Parent $exe; Write-Host \"Launching $exe\"; Start-Process -FilePath $exe -WorkingDirectory $wd",
+					"options": {
+						"cwd": "${workspaceFolder}",
+						"shell": {
+							"executable": "powershell.exe",
+							"args": [
+								"-NoProfile",
+								"-Command"
+							]
+						}
+					}
+				},
+				"options": {
+					"cwd": "${workspaceFolder}"
+				},
+				"problemMatcher": [
+					"$rustc"
+				],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"focus": false,
+					"close": true,
+					"showReuseMessage": false
+				},
+				"detail": "build-windows-release.ps1 → install-windows.ps1 → Start-Process %USERPROFILE%\\bin\\mousehop.exe (detached)"
 			},
 			{
 				"label": "Build mousehop (debug)",

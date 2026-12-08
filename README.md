@@ -100,6 +100,7 @@ It can be used as a remote control for any device supported by Mousehop.
 
 - Download `mousehop-windows-x86_64.zip` from the releases page and extract it somewhere permanent — the GTK DLLs next to `mousehop.exe` are required, so keep the folder intact
 - Run `mousehop.exe`. No console window appears, and none has to stay open
+- After a local release build (`scripts/build-windows-release.ps1`), `scripts/install-windows.ps1` copies `mousehop.exe` into `%USERPROFILE%\bin` and adds a **Mousehop** shortcut under the Start Menu (GTK must already be on `PATH` from the gvsbuild setup)
 
 **Notification area.** Closing the settings window does not quit Mousehop — it
 hides to the notification area (the "system tray") and keeps sharing input.
@@ -471,6 +472,17 @@ releases leave the env unset and ship without that badge.
 release zip / `scripts/build-windows-release.ps1` stage does). When copying
 DLLs beside the exe, also ship the gdk-pixbuf SVG loader under
 `lib\gdk-pixbuf-2.0\2.10.0\` so the tray icon can rasterize the SVG glyph.
+
+To install the staged release for daily use:
+
+```powershell
+scripts/build-windows-release.ps1
+scripts/install-windows.ps1
+```
+
+That copies only `mousehop.exe` into `%USERPROFILE%\bin\mousehop.exe` and
+creates a Start Menu shortcut named **Mousehop**. GTK DLLs stay on `PATH`
+(not duplicated into `~\bin`).
 
 Verify:
 
