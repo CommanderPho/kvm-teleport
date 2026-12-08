@@ -375,7 +375,7 @@
 				"type": "shell",
 				"command": "echo 'Deploy and run mousehop (Windows) is Windows-only' >&2; exit 1",
 				"windows": {
-					"command": "$ErrorActionPreference='Stop'; & '${workspaceFolder}\\scripts\\build-windows-release.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & '${workspaceFolder}\\scripts\\install-windows.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $exe = Join-Path $env:USERPROFILE 'bin\\mousehop.exe'; if (-not (Test-Path -LiteralPath $exe)) { Write-Error \"missing $exe after install\"; exit 1 }; $wd = Split-Path -Parent $exe; Write-Host \"Launching $exe\"; Start-Process -FilePath $exe -WorkingDirectory $wd",
+					"command": "$ErrorActionPreference='Stop'; & '${workspaceFolder}\\scripts\\build-windows-release.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & '${workspaceFolder}\\scripts\\install-windows.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $exe = Join-Path $env:USERPROFILE 'bin\\mousehop.exe'; if (-not (Test-Path -LiteralPath $exe)) { Write-Error \"missing $exe after install\"; exit 1 }; $wd = Split-Path -Parent $exe; Write-Host \"Launching in background: $exe\"; $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $exe; $psi.WorkingDirectory = $wd; $psi.UseShellExecute = $true; [void][System.Diagnostics.Process]::Start($psi); [Environment]::Exit(0)",
 					"options": {
 						"cwd": "${workspaceFolder}",
 						"shell": {
@@ -390,9 +390,7 @@
 				"options": {
 					"cwd": "${workspaceFolder}"
 				},
-				"problemMatcher": [
-					"$rustc"
-				],
+				"problemMatcher": [],
 				"presentation": {
 					"reveal": "always",
 					"panel": "shared",
@@ -400,7 +398,7 @@
 					"close": true,
 					"showReuseMessage": false
 				},
-				"detail": "build-windows-release.ps1 → install-windows.ps1 → Start-Process %USERPROFILE%\\bin\\mousehop.exe (detached)"
+				"detail": "build-windows-release.ps1 → install-windows.ps1 → detach %USERPROFILE%\\bin\\mousehop.exe (UseShellExecute) and exit"
 			},
 			{
 				"label": "Build mousehop (debug)",
