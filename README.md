@@ -678,9 +678,8 @@ key_map = { meta = "ctrl", super = "ctrl" }
 ```
 
 Legacy configs with `command_as_ctrl = true` migrate to that map on load and
-are rewritten as `key_map` on the next save. The GUI exposes the same Synergy
-style dropdowns plus a **Use Command as Control** preset that applies this
-example.
+are rewritten as `key_map` on the next save. The outgoing client row sets the
+same mapping with the **Super / Command maps to** dropdown set to Ctrl.
 
 ### Require a modifier to cross
 

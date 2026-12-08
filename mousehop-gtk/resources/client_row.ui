@@ -210,18 +210,6 @@
 				</property>
 			</object>
 		</child>
-		<child>
-			<object class="AdwActionRow" id="command_as_ctrl_row">
-				<property name="title" translatable="yes">Use Command as Control</property>
-				<property name="subtitle" translatable="yes">Preset: Super/Command → Ctrl (same as legacy command_as_ctrl). Useful for Windows and Linux peers.</property>
-				<property name="activatable">false</property>
-				<child type="suffix">
-					<object class="GtkSwitch" id="command_as_ctrl_switch">
-						<property name="valign">center</property>
-					</object>
-				</child>
-			</object>
-		</child>
 		<!-- local clipboard sync (send + receive with this peer) -->
 		<child>
 			<object class="AdwActionRow">
