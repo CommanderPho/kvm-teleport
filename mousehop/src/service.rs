@@ -511,9 +511,9 @@ impl Service {
                     self.save_config().await;
                 }
             }
-            FrontendRequest::SetClientCommandAsCtrl(handle, enabled) => {
-                if self.client_manager.set_command_as_ctrl(handle, enabled) {
-                    self.capture.set_command_as_ctrl(handle, enabled);
+            FrontendRequest::SetClientKeyMap(handle, key_map) => {
+                if self.client_manager.set_key_map(handle, key_map.clone()) {
+                    self.capture.set_key_map(handle, key_map);
                     self.broadcast_client(handle);
                     self.save_config().await;
                 }
@@ -1266,7 +1266,7 @@ impl Service {
                 mode: c.mode,
                 network_locks: c.network_locks,
                 clipboard_send: c.clipboard_send,
-                command_as_ctrl: c.command_as_ctrl,
+                key_map: c.key_map,
                 require_crossing_modifier: c.require_crossing_modifier,
                 crossing_modifier: c.crossing_modifier,
             })
@@ -1878,8 +1878,13 @@ impl Service {
     ) {
         let handle = Self::ENTER_HANDLE_BEGIN + self.next_trigger_handle;
         self.next_trigger_handle += 1;
-        self.capture
-            .create(handle, pos, CaptureType::EnterOnly, false, None);
+        self.capture.create(
+            handle,
+            pos,
+            CaptureType::EnterOnly,
+            mousehop_ipc::ClientKeyMap::default(),
+            None,
+        );
         self.incoming_conns.insert(addr);
         self.incoming_conn_info.insert(
             handle,
@@ -2034,13 +2039,13 @@ impl Service {
         /* activate the client */
         if self.client_manager.activate_client(handle) {
             /* notify capture and frontends */
-            let command_as_ctrl = self.client_manager.command_as_ctrl(handle);
+            let key_map = self.client_manager.key_map(handle);
             let crossing_modifier = self.client_manager.required_crossing_modifier(handle);
             self.capture.create(
                 handle,
                 pos,
                 CaptureType::Default,
-                command_as_ctrl,
+                key_map,
                 crossing_modifier,
             );
             self.broadcast_client(handle);

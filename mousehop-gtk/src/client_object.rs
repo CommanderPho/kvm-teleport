@@ -4,7 +4,8 @@ use adw::subclass::prelude::*;
 use gtk::glib::{self, Object};
 
 use mousehop_ipc::{
-    ClientConfig, ClientHandle, ClientState, ConnectionMode, CrossingModifier, IfaceKind,
+    ClientConfig, ClientHandle, ClientKeyMap, ClientState, ConnectionMode, CrossingModifier,
+    IfaceKind, ModifierKey, ModifierTarget,
 };
 
 pub(crate) fn crossing_modifier_index(modifier: CrossingModifier) -> u32 {
@@ -23,6 +24,48 @@ pub(crate) fn crossing_modifier_from_index(index: u32) -> CrossingModifier {
         3 => CrossingModifier::Super,
         _ => CrossingModifier::Control,
     }
+}
+
+/// Combo index → remap target. `0` means identity (omit from `key_map`).
+pub(crate) fn keymap_target_from_index(index: u32) -> Option<ModifierTarget> {
+    match index {
+        1 => Some(ModifierTarget::Ctrl),
+        2 => Some(ModifierTarget::Alt),
+        3 => Some(ModifierTarget::Shift),
+        4 => Some(ModifierTarget::Super),
+        5 => Some(ModifierTarget::None),
+        _ => None,
+    }
+}
+
+pub(crate) fn keymap_index_for_source(map: &ClientKeyMap, source: ModifierKey) -> u32 {
+    match map.resolve(source) {
+        None => 5, // none
+        Some(target) if target.canonical() == source.canonical() => 0,
+        Some(ModifierKey::Ctrl) => 1,
+        Some(ModifierKey::Alt) | Some(ModifierKey::AltGr) => 2,
+        Some(ModifierKey::Shift) => 3,
+        Some(ModifierKey::Meta) | Some(ModifierKey::Super) => 4,
+    }
+}
+
+pub(crate) fn key_map_from_indices(ctrl: u32, alt: u32, shift: u32, super_: u32) -> ClientKeyMap {
+    use std::collections::HashMap;
+    let mut entries = HashMap::new();
+    for (source, index) in [
+        (ModifierKey::Ctrl, ctrl),
+        (ModifierKey::Alt, alt),
+        (ModifierKey::Shift, shift),
+        (ModifierKey::Super, super_),
+    ] {
+        if let Some(target) = keymap_target_from_index(index) {
+            // Skip identity selections (index 0 already filtered).
+            if target.as_key().map(ModifierKey::canonical) != Some(source.canonical()) {
+                entries.insert(source, target);
+            }
+        }
+    }
+    ClientKeyMap::new(entries).normalized().unwrap_or_default()
 }
 
 glib::wrapper! {
@@ -48,7 +91,6 @@ impl ClientObject {
             .property("resolving", state.resolving)
             .property("peer-commit", peer_commit_to_string(state.peer_commit))
             .property("clipboard-send", client.clipboard_send)
-            .property("command-as-ctrl", client.command_as_ctrl)
             .property(
                 "require-crossing-modifier",
                 client.require_crossing_modifier,
@@ -64,7 +106,16 @@ impl ClientObject {
         obj.set_addresses(address_entries(&state));
         obj.set_mode(client.mode);
         obj.set_active_lock(state.active_lock.map(|ip| ip.to_string()));
+        obj.set_key_map(client.key_map);
         obj
+    }
+
+    pub fn set_key_map(&self, key_map: ClientKeyMap) {
+        self.imp().data.borrow_mut().key_map = key_map;
+    }
+
+    pub fn key_map(&self) -> ClientKeyMap {
+        self.imp().data.borrow().key_map.clone()
     }
 
     pub fn get_data(&self) -> ClientData {
@@ -289,7 +340,7 @@ pub struct ClientData {
     pub ips: Vec<String>,
     pub peer_commit: Option<String>,
     pub clipboard_send: bool,
-    pub command_as_ctrl: bool,
+    pub key_map: ClientKeyMap,
     pub require_crossing_modifier: bool,
     pub crossing_modifier: u32,
     /// Candidate addresses with per-address latency, rendered into the

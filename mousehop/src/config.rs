@@ -17,8 +17,8 @@ use toml_edit::{self, DocumentMut};
 
 use mousehop_cli::CliArgs;
 use mousehop_ipc::{
-    ClipboardSuppression, ConnectionMode, CrossingModifier, DEFAULT_PORT, IncomingPeerConfig,
-    Position,
+    ClientKeyMap, ClipboardSuppression, ConnectionMode, CrossingModifier, DEFAULT_PORT,
+    IncomingPeerConfig, Position,
 };
 
 use input_event::scancode::{
@@ -113,8 +113,11 @@ struct TomlClient {
     /// this peer). Absent in legacy configs; defaults to `false`
     /// so existing pairs don't start syncing clipboard on upgrade.
     clipboard_send: Option<bool>,
-    /// macOS-only, per-outgoing-peer Command-to-Control alias.
-    /// Absent in legacy configs and default-off.
+    /// Synergy-compatible modifier remap. Absent → identity.
+    #[serde(default)]
+    key_map: Option<ClientKeyMap>,
+    /// Legacy one-way Meta/Super→Ctrl alias. Still read for migration into
+    /// [`Self::key_map`]; no longer written on save.
     #[serde(default)]
     command_as_ctrl: Option<bool>,
     /// Per-outgoing-client edge-crossing gate. Absent in legacy configs and
@@ -346,7 +349,7 @@ pub struct ConfigClient {
     pub mode: ConnectionMode,
     pub network_locks: HashMap<String, IpAddr>,
     pub clipboard_send: bool,
-    pub command_as_ctrl: bool,
+    pub key_map: ClientKeyMap,
     pub require_crossing_modifier: bool,
     pub crossing_modifier: CrossingModifier,
 }
@@ -363,6 +366,17 @@ impl From<TomlClient> for ConfigClient {
         let network_locks = toml.network_locks.unwrap_or_default();
         let clipboard_send = toml.clipboard_send.unwrap_or(false);
         let command_as_ctrl = toml.command_as_ctrl.unwrap_or(false);
+        let key_map = toml
+            .key_map
+            .unwrap_or_default()
+            .with_command_as_ctrl_migration(command_as_ctrl);
+        let key_map = match key_map.normalized() {
+            Ok(map) => map,
+            Err(e) => {
+                log::warn!("invalid client key_map ({e}); using identity");
+                ClientKeyMap::default()
+            }
+        };
         let require_crossing_modifier = toml.require_crossing_modifier.unwrap_or(false);
         let crossing_modifier = toml.crossing_modifier.unwrap_or_default();
         Self {
@@ -375,7 +389,7 @@ impl From<TomlClient> for ConfigClient {
             mode,
             network_locks,
             clipboard_send,
-            command_as_ctrl,
+            key_map,
             require_crossing_modifier,
             crossing_modifier,
         }
@@ -405,13 +419,10 @@ impl From<ConfigClient> for TomlClient {
         } else {
             None
         };
-        // Like clipboard sharing, the modifier alias is an explicit
-        // opt-in. Keep default-false implicit in the persisted file.
-        let command_as_ctrl = if client.command_as_ctrl {
-            Some(true)
-        } else {
-            None
-        };
+        // Persist remaps only when non-empty. Legacy `command_as_ctrl` is
+        // never written back — it migrates into `key_map` on load.
+        let key_map = (!client.key_map.is_empty()).then_some(client.key_map);
+        let command_as_ctrl = None;
         let require_crossing_modifier = if client.require_crossing_modifier {
             Some(true)
         } else {
@@ -436,6 +447,7 @@ impl From<ConfigClient> for TomlClient {
             mode,
             network_locks,
             clipboard_send,
+            key_map,
             command_as_ctrl,
             require_crossing_modifier,
             crossing_modifier,
@@ -800,7 +812,7 @@ mod connection_mode_tests {
             mode,
             network_locks: locks,
             clipboard_send: false,
-            command_as_ctrl: false,
+            key_map: ClientKeyMap::default(),
             require_crossing_modifier: false,
             crossing_modifier: CrossingModifier::default(),
         }
@@ -869,6 +881,7 @@ mod connection_mode_tests {
         let toml: TomlClient = client_with(ConnectionMode::default(), HashMap::new()).into();
         assert_eq!(toml.mode, None);
         assert_eq!(toml.network_locks, None);
+        assert_eq!(toml.key_map, None);
         assert_eq!(toml.command_as_ctrl, None);
         assert_eq!(toml.require_crossing_modifier, None);
         assert_eq!(toml.crossing_modifier, None);
@@ -890,20 +903,54 @@ mod connection_mode_tests {
         let cc: ConfigClient = parsed.into();
         assert_eq!(cc.mode, ConnectionMode::default());
         assert!(cc.network_locks.is_empty());
-        assert!(!cc.command_as_ctrl);
+        assert!(cc.key_map.is_empty());
         assert!(!cc.require_crossing_modifier);
         assert_eq!(cc.crossing_modifier, CrossingModifier::Control);
     }
 
     #[test]
-    fn command_as_ctrl_true_roundtrips_through_toml() {
-        let mut client = client_with(ConnectionMode::default(), HashMap::new());
-        client.command_as_ctrl = true;
-        let toml: TomlClient = client.into();
-        assert_eq!(toml.command_as_ctrl, Some(true));
+    fn command_as_ctrl_migrates_into_key_map_and_is_not_rewritten() {
+        let parsed: TomlClient = toml::from_str(
+            r#"
+            hostname = "host.local"
+            command_as_ctrl = true
+            "#,
+        )
+        .expect("parse legacy command_as_ctrl");
+        let cc: ConfigClient = parsed.into();
+        assert!(cc.key_map.is_command_as_ctrl_example());
 
+        let toml: TomlClient = cc.into();
+        assert!(
+            toml.key_map
+                .as_ref()
+                .is_some_and(|m| m.is_command_as_ctrl_example())
+        );
+        assert_eq!(toml.command_as_ctrl, None);
+    }
+
+    #[test]
+    fn key_map_swap_roundtrips_through_toml() {
+        use mousehop_ipc::{ModifierKey, ModifierTarget};
+
+        let mut client = client_with(ConnectionMode::default(), HashMap::new());
+        client.key_map = ClientKeyMap::new(HashMap::from([
+            (ModifierKey::Ctrl, ModifierTarget::Meta),
+            (ModifierKey::Meta, ModifierTarget::Ctrl),
+        ]))
+        .normalized()
+        .expect("valid swap");
+        let toml: TomlClient = client.into();
+        assert!(toml.key_map.is_some());
         let back: ConfigClient = toml.into();
-        assert!(back.command_as_ctrl);
+        assert_eq!(
+            back.key_map.resolve(ModifierKey::Ctrl),
+            Some(ModifierKey::Meta)
+        );
+        assert_eq!(
+            back.key_map.resolve(ModifierKey::Meta),
+            Some(ModifierKey::Ctrl)
+        );
     }
 
     #[test]

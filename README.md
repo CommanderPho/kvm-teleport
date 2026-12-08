@@ -627,8 +627,9 @@ hostname = "thorium"
 port = 4252
 # optional base policy: "auto" (default) or "fastest"
 mode = "fastest"
-# macOS sender only: make Command act as Control for this peer
-command_as_ctrl = true
+# Synergy/Barrier/Deskflow-compatible modifier remap for this peer
+# (applied on this sender while controlling the peer)
+key_map = { meta = "ctrl", super = "ctrl" }
 # optional: cross this edge only while either Control key is held
 require_crossing_modifier = true
 crossing_modifier = "control"
@@ -651,17 +652,35 @@ barriers match the planner. Peers without the shared-workspace capability keep t
 four-edge `position` model above. Manual Win/macOS checks:
 [docs/manual-spatial-checklist.md](docs/manual-spatial-checklist.md).
 
-### macOS Command as Control
+### Per-client key maps (Synergy-compatible)
 
-On a Mac, each outgoing client has an optional **Use Command as
-Control** switch. It is off by default and is useful when the peer runs
-Windows or Linux: Command+C/V/A/Z arrives there as Ctrl+C/V/A/Z.
+Each outgoing client can remap modifier families with the same vocabulary
+as Synergy / Barrier / Deskflow / Input Leap: `shift`, `ctrl`, `alt`,
+`altgr`, `meta`, `super`, and target `none`. Remaps apply on this sender
+while controlling that peer (all OS builds).
 
-This is a one-way alias, not a swap. Physical Control continues to act
-as Control, while Command no longer acts as the peer's Super/Windows
-key for that client. The setting can also be enabled with
-`command_as_ctrl = true` on the corresponding `[[clients]]` entry and
-is ignored when mousehop is running on a non-macOS sender.
+```toml
+# Swap Ctrl and Super/Command/Windows for a Mac peer
+key_map = { ctrl = "meta", meta = "ctrl" }
+```
+
+On Mousehop's wire path, Command / Win / Super share the Meta family, so
+`meta` and `super` are aliases for the same keys. Setting both to different
+targets is rejected.
+
+#### Example: Command as Control
+
+The common Mac→Windows/Linux case is a one-way Meta/Super→Ctrl map (physical
+Control stays Control):
+
+```toml
+key_map = { meta = "ctrl", super = "ctrl" }
+```
+
+Legacy configs with `command_as_ctrl = true` migrate to that map on load and
+are rewritten as `key_map` on the next save. The GUI exposes the same Synergy
+style dropdowns plus a **Use Command as Control** preset that applies this
+example.
 
 ### Require a modifier to cross
 

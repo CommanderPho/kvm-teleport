@@ -140,14 +140,80 @@
 				</property>
 			</object>
 		</child>
-		<!-- macOS outgoing modifier alias (hidden by Rust on other OSes) -->
+		<!-- Synergy-compatible per-client modifier remaps -->
+		<child>
+			<object class="AdwComboRow" id="keymap_ctrl_combo">
+				<property name="title" translatable="yes">Ctrl maps to</property>
+				<property name="subtitle" translatable="yes">Synergy-style modifier remap for this peer.</property>
+				<property name="model">
+					<object class="GtkStringList">
+						<items>
+							<item translatable="yes">Ctrl (unchanged)</item>
+							<item translatable="yes">Ctrl</item>
+							<item translatable="yes">Alt</item>
+							<item translatable="yes">Shift</item>
+							<item translatable="yes">Super / Command / Windows</item>
+							<item translatable="yes">None</item>
+						</items>
+					</object>
+				</property>
+			</object>
+		</child>
+		<child>
+			<object class="AdwComboRow" id="keymap_alt_combo">
+				<property name="title" translatable="yes">Alt maps to</property>
+				<property name="model">
+					<object class="GtkStringList">
+						<items>
+							<item translatable="yes">Alt (unchanged)</item>
+							<item translatable="yes">Ctrl</item>
+							<item translatable="yes">Alt</item>
+							<item translatable="yes">Shift</item>
+							<item translatable="yes">Super / Command / Windows</item>
+							<item translatable="yes">None</item>
+						</items>
+					</object>
+				</property>
+			</object>
+		</child>
+		<child>
+			<object class="AdwComboRow" id="keymap_shift_combo">
+				<property name="title" translatable="yes">Shift maps to</property>
+				<property name="model">
+					<object class="GtkStringList">
+						<items>
+							<item translatable="yes">Shift (unchanged)</item>
+							<item translatable="yes">Ctrl</item>
+							<item translatable="yes">Alt</item>
+							<item translatable="yes">Shift</item>
+							<item translatable="yes">Super / Command / Windows</item>
+							<item translatable="yes">None</item>
+						</items>
+					</object>
+				</property>
+			</object>
+		</child>
+		<child>
+			<object class="AdwComboRow" id="keymap_super_combo">
+				<property name="title" translatable="yes">Super / Command maps to</property>
+				<property name="model">
+					<object class="GtkStringList">
+						<items>
+							<item translatable="yes">Super (unchanged)</item>
+							<item translatable="yes">Ctrl</item>
+							<item translatable="yes">Alt</item>
+							<item translatable="yes">Shift</item>
+							<item translatable="yes">Super / Command / Windows</item>
+							<item translatable="yes">None</item>
+						</items>
+					</object>
+				</property>
+			</object>
+		</child>
 		<child>
 			<object class="AdwActionRow" id="command_as_ctrl_row">
 				<property name="title" translatable="yes">Use Command as Control</property>
-				<property name="subtitle" translatable="yes">Send Command as Control when this Mac controls this peer. Useful for Windows and Linux peers.</property>
-				<!-- non-activatable so a click on the row doesn't
-				     collapse the surrounding AdwExpanderRow; the inner
-				     GtkSwitch handles its own clicks. -->
+				<property name="subtitle" translatable="yes">Preset: Super/Command → Ctrl (same as legacy command_as_ctrl). Useful for Windows and Linux peers.</property>
 				<property name="activatable">false</property>
 				<child type="suffix">
 					<object class="GtkSwitch" id="command_as_ctrl_switch">

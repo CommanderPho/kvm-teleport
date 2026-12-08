@@ -20,7 +20,10 @@ pub use input_event::{CrossingModifier, scancode};
 
 mod connect;
 mod connect_async;
+mod key_map;
 mod listen;
+
+pub use key_map::{ClientKeyMap, ModifierKey, ModifierTarget};
 
 pub use connect::{FrontendEventReader, FrontendRequestWriter, connect, connect_once};
 pub use connect_async::{AsyncFrontendEventReader, AsyncFrontendRequestWriter, connect_async};
@@ -379,12 +382,12 @@ pub struct ClientConfig {
     /// trust scope than mouse/keyboard.
     #[serde(default)]
     pub clipboard_send: bool,
-    /// On a macOS sender, translate this outgoing peer's Command keys
-    /// into the corresponding Control keys. This is a one-way alias,
-    /// not a swap: physical Control remains Control. Defaults to
-    /// `false` so existing peers keep their current modifier mapping.
+    /// Synergy/Barrier/Deskflow-compatible per-client modifier remap.
+    /// Empty = identity. Example: `{ ctrl = "meta", meta = "ctrl" }`.
+    /// Legacy `command_as_ctrl = true` migrates to
+    /// [`ClientKeyMap::command_as_ctrl_example`].
     #[serde(default)]
-    pub command_as_ctrl: bool,
+    pub key_map: ClientKeyMap,
     /// When true, the pointer may enter this outgoing client only while
     /// [`Self::crossing_modifier`] is physically held. Default-off preserves
     /// the historical automatic edge crossing for existing configurations.
@@ -408,7 +411,7 @@ impl Default for ClientConfig {
             mode: ConnectionMode::default(),
             network_locks: HashMap::new(),
             clipboard_send: false,
-            command_as_ctrl: false,
+            key_map: ClientKeyMap::default(),
             require_crossing_modifier: false,
             crossing_modifier: CrossingModifier::default(),
         }
@@ -800,9 +803,8 @@ pub enum FrontendRequest {
     /// When enabled, this host both sends clipboard text to the peer
     /// and accepts clipboard text from it.
     SetClientClipboardSend(ClientHandle, bool),
-    /// On a macOS sender, toggle the one-way Command-to-Control alias
-    /// for the given outgoing client.
-    SetClientCommandAsCtrl(ClientHandle, bool),
+    /// Replace the Synergy-compatible modifier remap for an outgoing client.
+    SetClientKeyMap(ClientHandle, ClientKeyMap),
     /// Toggle whether crossing into an outgoing client requires its selected
     /// modifier to be held.
     SetClientRequireCrossingModifier(ClientHandle, bool),
@@ -1038,20 +1040,20 @@ mod tests {
         }"#;
         let cfg: ClientConfig = serde_json::from_str(json).unwrap();
         assert!(!cfg.clipboard_send);
-        assert!(!cfg.command_as_ctrl);
+        assert!(cfg.key_map.is_empty());
         assert!(!cfg.require_crossing_modifier);
         assert_eq!(cfg.crossing_modifier, CrossingModifier::Control);
     }
 
     #[test]
-    fn client_config_command_as_ctrl_round_trips() {
+    fn client_config_key_map_round_trips() {
         let cfg = ClientConfig {
-            command_as_ctrl: true,
+            key_map: ClientKeyMap::command_as_ctrl_example(),
             ..Default::default()
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let decoded: ClientConfig = serde_json::from_str(&json).unwrap();
-        assert!(decoded.command_as_ctrl);
+        assert!(decoded.key_map.is_command_as_ctrl_example());
     }
 
     #[test]
