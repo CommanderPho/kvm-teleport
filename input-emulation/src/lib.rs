@@ -38,6 +38,21 @@ mod error;
 
 pub type EmulationHandle = u64;
 
+/// Pure Natural Scrolling sign flip for classic-convention wire deltas.
+///
+/// Used by the macOS emulation backend when System Settings Natural
+/// Scrolling is enabled (synthetic `CGEvent`s do not get the OS flip).
+/// Compiled on macOS for production use and under `cfg(test)` on every
+/// host so CI can cover the flip without an Apple target.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn apply_natural_scroll_sign(value: i32, natural: bool) -> i32 {
+    if natural {
+        value.saturating_neg()
+    } else {
+        value
+    }
+}
+
 /// Result of an entry-edge cursor warp.
 ///
 /// `Applied` carries the exact display snapshot used to project the target so
@@ -112,7 +127,11 @@ impl Display for Backend {
 /// from the IPC layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReceivePostProcessing {
-    /// Sign-flip scroll deltas before injection.
+    /// Extra sign-flip on scroll deltas before injection.
+    ///
+    /// On macOS this is applied *in addition to* the System Settings
+    /// Natural Scrolling flip performed inside the macOS backend —
+    /// see `IncomingPeerConfig::natural_scroll`.
     pub natural_scroll: bool,
     /// Linear multiplier on motion deltas. 1.0 = passthrough.
     pub mouse_sensitivity: f64,
@@ -494,6 +513,32 @@ trait Emulation: Send {
     /// connection still works.
     async fn warp_cursor(&mut self, _x: i32, _y: i32) -> Result<(), EmulationError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod natural_scroll_sign_tests {
+    use super::apply_natural_scroll_sign;
+
+    #[test]
+    fn negates_when_natural_enabled() {
+        // Classic wire + Natural ON → flip to match a physical device
+        // on the Mac. Discrete mouse ticks and continuous trackpad
+        // deltas share this helper.
+        assert_eq!(apply_natural_scroll_sign(120, true), -120);
+        assert_eq!(apply_natural_scroll_sign(-120, true), 120);
+        assert_eq!(apply_natural_scroll_sign(3, true), -3);
+    }
+
+    #[test]
+    fn passthrough_when_natural_disabled() {
+        assert_eq!(apply_natural_scroll_sign(120, false), 120);
+        assert_eq!(apply_natural_scroll_sign(-120, false), -120);
+    }
+
+    #[test]
+    fn saturates_i32_min() {
+        assert_eq!(apply_natural_scroll_sign(i32::MIN, true), i32::MAX);
     }
 }
 
