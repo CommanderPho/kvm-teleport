@@ -6,10 +6,13 @@ use glib::{Binding, subclass::InitializingObject};
 use gtk::glib::subclass::Signal;
 use gtk::glib::{SignalHandlerId, clone};
 use gtk::{Button, CompositeTemplate, Entry, Switch, glib};
-use mousehop_ipc::ConnectionMode;
+use mousehop_ipc::{ClientKeyMap, ConnectionMode, ModifierKey};
 use std::sync::OnceLock;
 
-use crate::client_object::{AddrEntry, ClientObject, LatencyState, format_latency, iface_label};
+use crate::client_object::{
+    AddrEntry, ClientObject, LatencyState, format_latency, iface_label, key_map_from_indices,
+    keymap_index_for_source,
+};
 
 #[derive(CompositeTemplate, Default)]
 #[template(resource = "/com/mousehop/Mousehop/client_row.ui")]
@@ -18,6 +21,14 @@ pub struct ClientRow {
     pub enable_switch: TemplateChild<gtk::Switch>,
     #[template_child]
     pub clipboard_send_switch: TemplateChild<gtk::Switch>,
+    #[template_child]
+    pub keymap_ctrl_combo: TemplateChild<ComboRow>,
+    #[template_child]
+    pub keymap_alt_combo: TemplateChild<ComboRow>,
+    #[template_child]
+    pub keymap_shift_combo: TemplateChild<ComboRow>,
+    #[template_child]
+    pub keymap_super_combo: TemplateChild<ComboRow>,
     #[template_child]
     pub command_as_ctrl_row: TemplateChild<ActionRow>,
     #[template_child]
@@ -48,6 +59,10 @@ pub struct ClientRow {
     port_change_handler: RefCell<Option<SignalHandlerId>>,
     set_state_handler: RefCell<Option<SignalHandlerId>>,
     pub clipboard_send_handler: RefCell<Option<SignalHandlerId>>,
+    pub keymap_ctrl_handler: RefCell<Option<SignalHandlerId>>,
+    pub keymap_alt_handler: RefCell<Option<SignalHandlerId>>,
+    pub keymap_shift_handler: RefCell<Option<SignalHandlerId>>,
+    pub keymap_super_handler: RefCell<Option<SignalHandlerId>>,
     pub command_as_ctrl_handler: RefCell<Option<SignalHandlerId>>,
     pub require_crossing_modifier_handler: RefCell<Option<SignalHandlerId>>,
     pub crossing_modifier_handler: RefCell<Option<SignalHandlerId>>,
@@ -85,12 +100,6 @@ impl ObjectSubclass for ClientRow {
 impl ObjectImpl for ClientRow {
     fn constructed(&self) {
         self.parent_constructed();
-        // The setting describes the physical macOS Command key. Keep
-        // the persisted field portable, but do not offer a Linux
-        // Super/Windows-key remap in other builds.
-        if !cfg!(target_os = "macos") {
-            self.command_as_ctrl_row.set_visible(false);
-        }
         self.delete_button.connect_clicked(clone!(
             #[weak(rename_to = row)]
             self,
@@ -137,14 +146,45 @@ impl ObjectImpl for ClientRow {
             }
         ));
         self.clipboard_send_handler.replace(Some(handler));
+        let handler = self.keymap_ctrl_combo.connect_selected_notify(clone!(
+            #[weak(rename_to = row)]
+            self,
+            move |_| {
+                row.obj().emit_by_name::<()>("request-key-map-change", &[]);
+            }
+        ));
+        self.keymap_ctrl_handler.replace(Some(handler));
+        let handler = self.keymap_alt_combo.connect_selected_notify(clone!(
+            #[weak(rename_to = row)]
+            self,
+            move |_| {
+                row.obj().emit_by_name::<()>("request-key-map-change", &[]);
+            }
+        ));
+        self.keymap_alt_handler.replace(Some(handler));
+        let handler = self.keymap_shift_combo.connect_selected_notify(clone!(
+            #[weak(rename_to = row)]
+            self,
+            move |_| {
+                row.obj().emit_by_name::<()>("request-key-map-change", &[]);
+            }
+        ));
+        self.keymap_shift_handler.replace(Some(handler));
+        let handler = self.keymap_super_combo.connect_selected_notify(clone!(
+            #[weak(rename_to = row)]
+            self,
+            move |_| {
+                row.obj().emit_by_name::<()>("request-key-map-change", &[]);
+            }
+        ));
+        self.keymap_super_handler.replace(Some(handler));
         let handler = self.command_as_ctrl_switch.connect_state_set(clone!(
             #[weak(rename_to = row)]
             self,
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, state| {
-                row.obj()
-                    .emit_by_name::<()>("request-command-as-ctrl-change", &[&state]);
+                row.apply_command_as_ctrl_preset(state);
                 glib::Propagation::Proceed
             }
         ));
@@ -226,9 +266,7 @@ impl ObjectImpl for ClientRow {
                 Signal::builder("request-clipboard-send-change")
                     .param_types([bool::static_type()])
                     .build(),
-                Signal::builder("request-command-as-ctrl-change")
-                    .param_types([bool::static_type()])
-                    .build(),
+                Signal::builder("request-key-map-change").build(),
                 Signal::builder("request-require-crossing-modifier-change")
                     .param_types([bool::static_type()])
                     .build(),
@@ -344,18 +382,70 @@ impl ClientRow {
         self.clipboard_send_switch.unblock_signal(handler);
     }
 
-    /// Push a server-originated `command-as-ctrl` value into the
-    /// switch without retriggering the user-change signal.
-    pub(super) fn set_command_as_ctrl(&self, value: bool) {
-        let handler = self.command_as_ctrl_handler.borrow();
-        let handler = handler.as_ref().expect("signal handler");
-        self.command_as_ctrl_switch.block_signal(handler);
-        self.client_object
-            .borrow_mut()
-            .as_mut()
-            .expect("client object")
-            .set_command_as_ctrl(value);
-        self.command_as_ctrl_switch.unblock_signal(handler);
+    pub(super) fn current_key_map(&self) -> ClientKeyMap {
+        key_map_from_indices(
+            self.keymap_ctrl_combo.selected(),
+            self.keymap_alt_combo.selected(),
+            self.keymap_shift_combo.selected(),
+            self.keymap_super_combo.selected(),
+        )
+    }
+
+    /// Push a server-originated key_map into the combo rows and preset switch.
+    pub(super) fn set_key_map(&self, key_map: ClientKeyMap) {
+        let ctrl_h = self.keymap_ctrl_handler.borrow();
+        let alt_h = self.keymap_alt_handler.borrow();
+        let shift_h = self.keymap_shift_handler.borrow();
+        let super_h = self.keymap_super_handler.borrow();
+        let preset_h = self.command_as_ctrl_handler.borrow();
+        self.keymap_ctrl_combo
+            .block_signal(ctrl_h.as_ref().expect("signal handler"));
+        self.keymap_alt_combo
+            .block_signal(alt_h.as_ref().expect("signal handler"));
+        self.keymap_shift_combo
+            .block_signal(shift_h.as_ref().expect("signal handler"));
+        self.keymap_super_combo
+            .block_signal(super_h.as_ref().expect("signal handler"));
+        self.command_as_ctrl_switch
+            .block_signal(preset_h.as_ref().expect("signal handler"));
+
+        self.keymap_ctrl_combo
+            .set_selected(keymap_index_for_source(&key_map, ModifierKey::Ctrl));
+        self.keymap_alt_combo
+            .set_selected(keymap_index_for_source(&key_map, ModifierKey::Alt));
+        self.keymap_shift_combo
+            .set_selected(keymap_index_for_source(&key_map, ModifierKey::Shift));
+        self.keymap_super_combo
+            .set_selected(keymap_index_for_source(&key_map, ModifierKey::Super));
+        self.command_as_ctrl_switch
+            .set_active(key_map.is_command_as_ctrl_example());
+        self.command_as_ctrl_switch
+            .set_state(key_map.is_command_as_ctrl_example());
+
+        if let Some(client) = self.client_object.borrow_mut().as_mut() {
+            client.set_key_map(key_map);
+        }
+
+        self.keymap_ctrl_combo
+            .unblock_signal(ctrl_h.as_ref().expect("signal handler"));
+        self.keymap_alt_combo
+            .unblock_signal(alt_h.as_ref().expect("signal handler"));
+        self.keymap_shift_combo
+            .unblock_signal(shift_h.as_ref().expect("signal handler"));
+        self.keymap_super_combo
+            .unblock_signal(super_h.as_ref().expect("signal handler"));
+        self.command_as_ctrl_switch
+            .unblock_signal(preset_h.as_ref().expect("signal handler"));
+    }
+
+    fn apply_command_as_ctrl_preset(&self, enabled: bool) {
+        let map = if enabled {
+            ClientKeyMap::command_as_ctrl_example()
+        } else {
+            ClientKeyMap::default()
+        };
+        self.set_key_map(map);
+        self.obj().emit_by_name::<()>("request-key-map-change", &[]);
     }
 
     /// Push the daemon's crossing-gate settings into both controls without

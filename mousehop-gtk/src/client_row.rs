@@ -141,23 +141,7 @@ impl ClientRow {
             .sync_create()
             .build();
 
-        // bind command-as-ctrl to switch state
-        let command_as_ctrl_state_binding = client_object
-            .bind_property(
-                "command-as-ctrl",
-                &self.imp().command_as_ctrl_switch.get(),
-                "state",
-            )
-            .sync_create()
-            .build();
-        let command_as_ctrl_active_binding = client_object
-            .bind_property(
-                "command-as-ctrl",
-                &self.imp().command_as_ctrl_switch.get(),
-                "active",
-            )
-            .sync_create()
-            .build();
+        self.set_key_map(client_object.key_map());
 
         let require_crossing_modifier_state_binding = client_object
             .bind_property(
@@ -200,8 +184,6 @@ impl ClientRow {
         bindings.push(ip_binding);
         bindings.push(clipboard_send_state_binding);
         bindings.push(clipboard_send_active_binding);
-        bindings.push(command_as_ctrl_state_binding);
-        bindings.push(command_as_ctrl_active_binding);
         bindings.push(require_crossing_modifier_state_binding);
         bindings.push(require_crossing_modifier_active_binding);
         bindings.push(crossing_modifier_sensitive_binding);
@@ -250,8 +232,12 @@ impl ClientRow {
         self.imp().set_clipboard_send(value);
     }
 
-    pub fn set_command_as_ctrl(&self, value: bool) {
-        self.imp().set_command_as_ctrl(value);
+    pub fn set_key_map(&self, key_map: mousehop_ipc::ClientKeyMap) {
+        self.imp().set_key_map(key_map);
+    }
+
+    pub fn key_map(&self) -> mousehop_ipc::ClientKeyMap {
+        self.imp().current_key_map()
     }
 
     pub fn set_crossing_modifier(&self, required: bool, modifier: CrossingModifier) {
