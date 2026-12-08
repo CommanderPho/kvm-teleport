@@ -17,6 +17,7 @@ include = [
 
 [build-dependencies]
 shadow-rs = "1.2.0"
+winresource = "0.1"
 
 [dependencies]
 input-event = { workspace = true }
@@ -25,6 +26,7 @@ input-capture = { workspace = true, default-features = false }
 mousehop-cli = { workspace = true }
 mousehop-gtk = { workspace = true, optional = true }
 mousehop-ipc = { workspace = true }
+mousehop-fx = { workspace = true }
 mousehop-proto = { workspace = true }
 shadow-rs = { version = "1.2.0", features = ["metadata"] }
 

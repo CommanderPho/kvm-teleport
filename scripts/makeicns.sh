@@ -3,18 +3,22 @@ set -e
 
 usage() {
     cat <<EOF
-$0: Build the macOS icns file and menu-bar template from the mousehop SVGs.
+$0: Build the macOS icns file and menu-bar template from the mousehop app
+icon (SVG or PNG) plus the tray SVG.
 
-The app icon SVG is a self-contained rounded tile (its own background and
+The app icon is a self-contained rounded tile (its own background and
 rounded corners), so it is rendered straight into the Big Sur+ 824px squircle
 and centered on a 1024 canvas with transparent padding. The menu-bar template
 is the tray glyph, flattened to black+alpha so NSStatusBarButton can tint it
 for light and dark menu bars.
 
-usage: $0 [APP_SVG [TRAY_SVG [ICNS [ICONSET]]]]
+Pass a .png for local/dev builds (e.g. assets/icons/png/mousehop-DEV-512.png);
+omit the first argument (or pass the SVG) for production icons.
+
+usage: $0 [APP_ICON [TRAY_SVG [ICNS [ICONSET]]]]
 
 ARGUMENTS
-    APP_SVG  The app icon SVG (a self-contained rounded tile)
+    APP_ICON The app icon: SVG or PNG (a self-contained rounded tile)
              Defaults to ./mousehop-gtk/resources/com.mousehop.Mousehop.svg
     TRAY_SVG The tray / menu-bar glyph SVG
              Defaults to ./mousehop-gtk/resources/icons/mousehop-tray.svg
@@ -31,7 +35,7 @@ if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
     exit 0
 fi
 
-app_svg="${1:-./mousehop-gtk/resources/com.mousehop.Mousehop.svg}"
+app_icon="${1:-./mousehop-gtk/resources/com.mousehop.Mousehop.svg}"
 tray_svg="${2:-./mousehop-gtk/resources/icons/mousehop-tray.svg}"
 icns="${3:-./target/icon.icns}"
 iconset="${4:-./target/icon.iconset}"
@@ -45,7 +49,7 @@ mkdir -p "$iconset" "$workdir"
 # Big Sur+ macOS icon template proportions (in a 1024 canvas):
 #   canvas   = 1024
 #   squircle = 824  (the rounded tile, inset 100px from the canvas edges)
-# The app SVG already carries its own background and rounded corners (rx
+# The app icon already carries its own background and rounded corners (rx
 # 22.5%), so it is rendered straight to the squircle size — no separate
 # background fill is needed.
 CANVAS=1024
@@ -53,8 +57,17 @@ SQUIRCLE=824
 OFFSET=$(( (CANVAS - SQUIRCLE) / 2 ))
 
 # 1) Render the app tile at squircle size.
-#    rsvg-convert handles our SVG correctly; ImageMagick sometimes crops it.
-rsvg-convert -w "$SQUIRCLE" -h "$SQUIRCLE" "$app_svg" -o "$workdir/tile.png"
+case "$app_icon" in
+    *.png|*.PNG)
+        # Finished PNG tile (e.g. DEV-badged master): scale to squircle.
+        magick "$app_icon" -resize ${SQUIRCLE}x${SQUIRCLE} \
+            -colorspace sRGB -type TrueColorAlpha PNG32:"$workdir/tile.png"
+        ;;
+    *)
+        # rsvg-convert handles our SVG correctly; ImageMagick sometimes crops it.
+        rsvg-convert -w "$SQUIRCLE" -h "$SQUIRCLE" "$app_icon" -o "$workdir/tile.png"
+        ;;
+esac
 
 # 2) Center the tile on a transparent canvas. The transparent padding makes
 #    the Dock/Finder render it at the same visual size as first-party apps.

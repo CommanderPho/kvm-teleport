@@ -157,25 +157,6 @@ impl Window {
                             }
                         ),
                     );
-                    row.connect_closure(
-                        "request-clipboard-receive-change",
-                        false,
-                        closure_local!(
-                            #[strong]
-                            window,
-                            move |row: KeyRow, clipboard_receive: bool| {
-                                if let Some(key_obj) = window.authorized_by_idx(row.index() as u32)
-                                {
-                                    window.request(
-                                        FrontendRequest::SetIncomingPeerClipboardReceive(
-                                            key_obj.get_fingerprint(),
-                                            clipboard_receive,
-                                        ),
-                                    );
-                                }
-                            }
-                        ),
-                    );
                     row.upcast()
                 }
             ),
@@ -1200,7 +1181,6 @@ impl Window {
                 key_obj.set_mouse_sensitivity(peer.mouse_sensitivity);
                 key_obj.set_last_addr(peer.last_addr.unwrap_or_default());
                 key_obj.set_last_hostname(peer.last_hostname.unwrap_or_default());
-                key_obj.set_clipboard_receive(peer.clipboard_receive);
             } else {
                 authorized.remove(idx);
             }

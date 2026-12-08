@@ -353,9 +353,9 @@ impl ClientManager {
             .map(|(_, s)| s.ips.clone())
     }
 
-    /// Update the per-pair clipboard-send gate for the given client.
-    /// Returns `true` when the value changed (so callers can avoid
-    /// no-op config writes / frontend broadcasts).
+    /// Update the local per-client clipboard sync gate (send + receive
+    /// with this peer). Returns `true` when the value changed (so
+    /// callers can avoid no-op config writes / frontend broadcasts).
     pub(crate) fn set_clipboard_send(&self, handle: ClientHandle, enabled: bool) -> bool {
         match self.clients.borrow_mut().get_mut(handle as usize) {
             Some((c, _)) if c.clipboard_send != enabled => {
@@ -643,6 +643,31 @@ impl ClientManager {
             .filter(|(_, (c, s))| c.clipboard_send && s.active)
             .map(|(k, _)| k as ClientHandle)
             .collect()
+    }
+
+    /// Fingerprints and IPs for outgoing clients with `clipboard_send`.
+    /// Used by Service to push the receive-side allow lists into
+    /// Emulation — accept clipboard only from peers this host opted
+    /// into syncing with.
+    pub(crate) fn clipboard_sync_allow(
+        &self,
+    ) -> (HashSet<String>, HashSet<IpAddr>) {
+        let mut fingerprints = HashSet::new();
+        let mut ips = HashSet::new();
+        for (_, (c, s)) in self.clients.borrow().iter() {
+            if !c.clipboard_send {
+                continue;
+            }
+            if let Some(fp) = s.peer_fingerprint.as_ref() {
+                fingerprints.insert(fp.clone());
+            }
+            ips.extend(s.ips.iter().copied());
+            ips.extend(c.fix_ips.iter().copied());
+            if let Some(addr) = s.active_addr {
+                ips.insert(addr.ip());
+            }
+        }
+        (fingerprints, ips)
     }
 }
 

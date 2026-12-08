@@ -88,6 +88,7 @@ It can be used as a remote control for any device supported by Mousehop.
 - Download the `.dmg` for your Mac (Intel or Apple Silicon) from the releases page
 - Open the `.dmg` and drag `Mousehop.app` into `Applications`
 - Launch the app — release builds are signed with a Developer ID and notarized by Apple, so it opens with no Gatekeeper prompt
+- After a local release build (`scripts/build-macos-release.sh`), `scripts/install-macos.sh` syncs `MousehopDev.app` into `~/bin/MousehopDev.app` (stable path for Accessibility / Input Monitoring grants)
 - Use the menu bar item to open the settings window or quit Mousehop. Bundled macOS builds run as a menu bar app and do not keep a Dock icon visible.
 - Grant accessibility permissions in System Settings
 - While this Mac is controlling a peer, Mousehop automatically keeps macOS from starting the idle screen saver or turning off the display. The keep-awake assertion ends as soon as the cursor returns to this Mac.
@@ -100,6 +101,7 @@ It can be used as a remote control for any device supported by Mousehop.
 
 - Download `mousehop-windows-x86_64.zip` from the releases page and extract it somewhere permanent — the GTK DLLs next to `mousehop.exe` are required, so keep the folder intact
 - Run `mousehop.exe`. No console window appears, and none has to stay open
+- After a local release build (`scripts/build-windows-release.ps1`), `scripts/install-windows.ps1` copies `mousehop.exe` into `%USERPROFILE%\bin` and adds a **Mousehop** shortcut under the Start Menu (GTK must already be on `PATH` from the gvsbuild setup)
 
 **Notification area.** Closing the settings window does not quit Mousehop — it
 hides to the notification area (the "system tray") and keeps sharing input.
@@ -273,22 +275,33 @@ cargo install --path . --force
 
 ```sh
 # Preferred: full local release build (creates a stable "Mousehop Dev"
-# signing identity if needed, vendors dylibs, syncs MousehopDev.app)
+# signing identity if needed, vendors dylibs, syncs MousehopDev.app).
+# Uses the DEV-badged app icon (assets/icons/png/mousehop-DEV-512.png);
+# tagged GitHub releases still build the production icon from the SVG.
 scripts/build-macos-release.sh
 
 # Or step by step:
 scripts/create-macos-dev-cert.sh   # once; idempotent
-scripts/makeicns.sh
+scripts/makeicns.sh ./assets/icons/png/mousehop-DEV-512.png   # or bare makeicns.sh for production
 (cd mousehop && cargo bundle --release)
 scripts/copy-macos-dylib.sh target/release/bundle/osx/Mousehop.app/Contents/MacOS/mousehop
 ```
 
 The finished app is at `target/release/bundle/osx/Mousehop.app`; the Build Exe task also syncs it to `MousehopDev.app` at the repo root.
 
-**Stable local signing (TCC).** Ad-hoc signatures (`codesign -s -`) pin Accessibility / Input Monitoring grants to a per-build cdhash, so every rebuild looks like a new app. `scripts/create-macos-dev-cert.sh` installs a self-signed **"Mousehop Dev"** identity in your login keychain; `copy-macos-dylib.sh` prefers that identity when present. After the first signed build, re-enable Mousehop once under System Settings → Privacy & Security → Accessibility (old ad-hoc grants do not transfer). Later rebuilds keep the grant. Verify with:
+To install the local release for daily use:
 
 ```sh
-codesign -d -r- MousehopDev.app
+scripts/build-macos-release.sh
+scripts/install-macos.sh
+```
+
+That syncs `MousehopDev.app` into `~/bin/MousehopDev.app`. The **Deploy and Run Exe** action button builds, installs there, and launches with `open` (detached).
+
+**Stable local signing (TCC).** Ad-hoc signatures (`codesign -s -`) pin Accessibility / Input Monitoring grants to a per-build cdhash, so every rebuild looks like a new app. `scripts/create-macos-dev-cert.sh` installs a self-signed **"Mousehop Dev"** identity in your login keychain; `copy-macos-dylib.sh` prefers that identity when present. After the first signed build, re-enable Mousehop once under System Settings → Privacy & Security → Accessibility (old ad-hoc grants do not transfer). Later rebuilds keep the grant. Prefer launching from `~/bin/MousehopDev.app` after install so grants stay on one path. Verify with:
+
+```sh
+codesign -d -r- ~/bin/MousehopDev.app
 # expect: certificate leaf = H"…", not cdhash
 ```
 </details>
@@ -458,11 +471,28 @@ cargo build --workspace
 cargo build -p mousehop --release
 ```
 
+For a runnable local/dev folder (exe + GTK DLLs + SVG pixbuf loader), use
+`scripts/build-windows-release.ps1`. That script sets `MOUSEHOP_DEV_ICON=1` so
+the staged `mousehop.exe` embeds the DEV-badged icon
+(`assets/icons/ico/mousehop-DEV.ico`). Plain `cargo build` and tagged GitHub
+releases leave the env unset and ship without that badge.
+
 `target\release\mousehop.exe` (and the debug build) need the GTK DLLs from
 `C:\gtk-build\gtk\x64\release\bin` on `PATH`, or copied next to the exe (as the
 release zip / `scripts/build-windows-release.ps1` stage does). When copying
 DLLs beside the exe, also ship the gdk-pixbuf SVG loader under
 `lib\gdk-pixbuf-2.0\2.10.0\` so the tray icon can rasterize the SVG glyph.
+
+To install the staged release for daily use:
+
+```powershell
+scripts/build-windows-release.ps1
+scripts/install-windows.ps1
+```
+
+That copies only `mousehop.exe` into `%USERPROFILE%\bin\mousehop.exe` and
+creates a Start Menu shortcut named **Mousehop**. GTK DLLs stay on `PATH`
+(not duplicated into `~\bin`).
 
 Verify:
 
@@ -616,8 +646,9 @@ placement uses **Layout** on an outgoing client row (connects the peer,
 then opens the planner with that peer selected). **Shared layout…** (header and
 About → build) edits an already-applied workspace only. Authority drags host
 groups (not individual monitors); followers are view-only. The outgoing
-Position combo is removed from the GUI; legacy `position` in config remains for
-IPC and barrier seeding. Peers without the shared-workspace capability keep the
+Position combo is removed from the GUI; Apply Layout syncs each client’s
+legacy `position` in `config.toml` to the canvas adjacency edge so capture
+barriers match the planner. Peers without the shared-workspace capability keep the
 four-edge `position` model above. Manual Win/macOS checks:
 [docs/manual-spatial-checklist.md](docs/manual-spatial-checklist.md).
 
@@ -702,14 +733,16 @@ runtime state and are not persisted.
 
 Optional bi-directional clipboard text sync between paired peers. Disabled by default; enable per pair from the GUI or by editing `config.toml`.
 
-### Per-pair gates
+### Per-client gate
 
-Each direction is independently gated. Both ends must opt in for clipboard text to flow that way:
+Clipboard sync is a single local toggle on each outgoing `[[clients]]` entry (`clipboard_send`). When true, this host both:
 
-- **Outgoing**: `clipboard_send` on each `[[clients]]` entry — when true, copies on this device propagate to that peer.
-- **Incoming**: `clipboard_receive` on each `[authorized_fingerprints]` entry — when true, clipboard text from that peer is applied to this device's clipboard.
+- Propagates its clipboard copies to that peer, and
+- Applies clipboard text arriving from that peer to the local clipboard.
 
-Defaults are `false`. Existing pairs see no behavior change on upgrade.
+The peer must enable the matching toggle on its own outgoing client entry for its participation. There is no separate accept setting on authorized / incoming peers — only this host's client-row setting decides what lands on this clipboard.
+
+Defaults are `false`.
 
 ### Limitations
 
@@ -800,6 +833,7 @@ The following sections detail the emulation and capture backends provided by mou
 | X11                       |                          |                          |                          |                                        | WIP |
 
 - `layer-shell`: This backend creates a single pixel wide window on the edges of Displays to capture the cursor using the [layer-shell protocol](https://wayland.app/protocols/wlr-layer-shell-unstable-v1).
+- Cursor teleports also flash a soft edge-segment pulse + portal at the exit/entry point (`mousehop-fx`). On Linux that flash needs layer-shell (even when capture uses libei); stock GNOME without layer-shell skips the visual only. Disable with `MOUSEHOP_NO_TELEPORT_FX`.
 - `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) and is supported by GNOME >= 45 or KDE Plasma >= 6.1.
 - Hyprland automatically prefers `layer-shell` capture because monitor hotplug can make its input-capture portal publish transient pointer barriers that tear down the EIS keyboard seat. An explicit backend selection still takes precedence.
 - Current peers exchange their full logical monitor topology, allowing cross-screen entry, return tracking, and cursor warps to follow exposed edges in stepped or negative-origin multi-monitor layouts. Older peers continue to use rectangular display bounds.

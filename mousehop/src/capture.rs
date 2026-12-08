@@ -27,6 +27,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::connect::{ConnectionSession, MousehopConnection, MousehopConnectionEvent};
 
+use mousehop_fx::{
+    EdgeSegment as FxEdgeSegment, Phase as FxPhase, PortalPoint, TeleportFx,
+    enter_segment_around_portal, exit_segment_from_armed, exit_segment_from_position,
+};
+
 pub(crate) struct Capture {
     cancellation_token: CancellationToken,
     request_tx: Sender<CaptureRequest>,
@@ -140,6 +145,7 @@ impl Capture {
         conn: MousehopConnection,
         release_bind: Vec<scancode::Linux>,
         release_threshold_px: u32,
+        teleport_fx: Arc<dyn TeleportFx>,
     ) -> Self {
         let (request_tx, request_rx) = channel();
         let (event_tx, event_rx) = channel();
@@ -172,6 +178,7 @@ impl Capture {
             local_fingerprint: String::new(),
             peer_fingerprints: Default::default(),
             spatial_snapshot: None,
+            teleport_fx,
             #[cfg(target_os = "macos")]
             user_activity: Default::default(),
         };
@@ -765,6 +772,8 @@ struct CaptureTask {
     peer_fingerprints: HashMap<CaptureHandle, String>,
     /// Active immutable routing snapshot; hot path only reads this Arc.
     spatial_snapshot: Option<Arc<RoutingSnapshot>>,
+    /// Soft edge pulse + portal flash on Begin / return reclaim.
+    teleport_fx: Arc<dyn TeleportFx>,
     #[cfg(target_os = "macos")]
     user_activity: crate::macos_power::UserActivity,
 }
@@ -1219,6 +1228,15 @@ impl CaptureTask {
         // created InputCapture. The wall-press detection is
         // cross-platform — every backend benefits.
         capture.set_release_threshold(*self.release_threshold_px.borrow());
+
+        // Arm spatial routes from any snapshot that arrived while capture
+        // was idle (SetSpatialRouting only stores then). Without this,
+        // Apply-then-Enable leaves process-wide armed routes empty and
+        // Windows falls back to legacy Position-only barriers.
+        if let Err(e) = self.arm_spatial_routes(&mut capture).await {
+            capture.terminate().await?;
+            return Err(e);
+        }
 
         let r = self.do_capture_session(&mut capture).await;
 
@@ -1843,6 +1861,9 @@ impl CaptureTask {
             self.event_tx
                 .send(ICaptureEvent::CaptureBegin { handle, handover })
                 .expect("channel closed");
+            // Exit flash on both outbound Default crossings and EnterOnly
+            // return crossings (guest giving the cursor back).
+            self.play_exit_fx(capture, handle, &event);
         }
 
         // enter only capture (for incoming connections)
@@ -2198,9 +2219,61 @@ impl CaptureTask {
     }
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
+        let reclaim_pos = self.active_client.map(|h| self.get_pos(h));
         self.pending_cross = None;
         self.notify_peer_of_leave().await;
-        capture.release().await
+        let result = capture.release().await;
+        if result.is_ok() {
+            if let Some(pos) = reclaim_pos {
+                self.play_enter_fx_at_position(capture, pos, None);
+            }
+        }
+        result
+    }
+
+    fn play_exit_fx(&self, capture: &InputCapture, handle: CaptureHandle, event: &CaptureEvent) {
+        let CaptureEvent::Begin {
+            cursor, outbound, ..
+        } = event
+        else {
+            return;
+        };
+        let pos = self.get_pos(handle);
+        let edge = position_to_display_edge(pos);
+        let (segment, portal) = resolve_exit_fx(capture, edge, *cursor, *outbound);
+        self.teleport_fx.play(FxPhase::Exit, segment, portal);
+    }
+
+    fn play_enter_fx_at_position(
+        &self,
+        capture: &InputCapture,
+        pos: Position,
+        portal: Option<(i32, i32)>,
+    ) {
+        let edge = position_to_display_edge(pos);
+        let Some(layout) = capture.display_layout() else {
+            return;
+        };
+        let Some(base) = exit_segment_from_position(&layout, edge) else {
+            return;
+        };
+        let portal = match portal {
+            Some((x, y)) => PortalPoint::new(x, y),
+            None => {
+                let mid = base.start + base.len() / 2;
+                match edge {
+                    DisplayEdge::Left | DisplayEdge::Right => {
+                        PortalPoint::new(base.coordinate, mid)
+                    }
+                    DisplayEdge::Top | DisplayEdge::Bottom => {
+                        PortalPoint::new(mid, base.coordinate)
+                    }
+                }
+            }
+        };
+        let segment =
+            enter_segment_around_portal(base, portal, mousehop_fx::ENTER_PORTAL_WINDOW_PX);
+        self.teleport_fx.play(FxPhase::Enter, segment, portal);
     }
 
     /// Clear sender-side session state when delivery fails or the active
@@ -2448,6 +2521,95 @@ fn to_capture_pos(pos: mousehop_ipc::Position) -> input_capture::Position {
     }
 }
 
+fn position_to_display_edge(pos: Position) -> DisplayEdge {
+    match pos {
+        Position::Left => DisplayEdge::Left,
+        Position::Right => DisplayEdge::Right,
+        Position::Top => DisplayEdge::Top,
+        Position::Bottom => DisplayEdge::Bottom,
+    }
+}
+
+fn resolve_exit_fx(
+    capture: &InputCapture,
+    edge: DisplayEdge,
+    cursor: Option<(i32, i32)>,
+    outbound: Option<OutboundDir>,
+) -> (FxEdgeSegment, PortalPoint) {
+    let armed = input_capture::spatial::current_armed_routes();
+    if let Some(cursor) = cursor {
+        // Prefer the armed route that contains this crossing.
+        if let Some(route) = match_armed_route(&armed, edge, cursor, outbound) {
+            let segment =
+                exit_segment_from_armed(route.edge, route.start, route.end, route.coordinate);
+            let portal = PortalPoint::new(cursor.0, cursor.1);
+            return (segment, portal);
+        }
+    }
+
+    if let Some(layout) = capture.display_layout() {
+        if let Some(segment) = exit_segment_from_position(&layout, edge) {
+            let portal = match cursor {
+                Some((x, y)) => PortalPoint::new(x, y),
+                None => {
+                    let mid = segment.start + segment.len() / 2;
+                    match edge {
+                        DisplayEdge::Left | DisplayEdge::Right => {
+                            PortalPoint::new(segment.coordinate, mid)
+                        }
+                        DisplayEdge::Top | DisplayEdge::Bottom => {
+                            PortalPoint::new(mid, segment.coordinate)
+                        }
+                    }
+                }
+            };
+            return (segment, portal);
+        }
+    }
+
+    // Last-resort window around the portal when layout is unavailable.
+    let portal = cursor
+        .map(|(x, y)| PortalPoint::new(x, y))
+        .unwrap_or(PortalPoint::new(0, 0));
+    let (start, end, coordinate) = match edge {
+        DisplayEdge::Left | DisplayEdge::Right => (
+            portal.y.saturating_sub(80),
+            portal.y.saturating_add(80),
+            portal.x,
+        ),
+        DisplayEdge::Top | DisplayEdge::Bottom => (
+            portal.x.saturating_sub(80),
+            portal.x.saturating_add(80),
+            portal.y,
+        ),
+    };
+    (
+        FxEdgeSegment {
+            edge,
+            start,
+            end,
+            coordinate,
+        },
+        portal,
+    )
+}
+
+fn match_armed_route(
+    routes: &[ArmedRoute],
+    edge: DisplayEdge,
+    cursor: (i32, i32),
+    outbound: Option<OutboundDir>,
+) -> Option<&ArmedRoute> {
+    let edge = outbound.map(|o| o.edge()).unwrap_or(edge);
+    let cross = match edge {
+        DisplayEdge::Left | DisplayEdge::Right => cursor.1,
+        DisplayEdge::Top | DisplayEdge::Bottom => cursor.0,
+    };
+    routes
+        .iter()
+        .find(|r| r.edge == edge && r.contains_cross(cross))
+}
+
 fn to_proto_pos(pos: input_capture::Position) -> mousehop_proto::Position {
     match pos {
         input_capture::Position::Left => mousehop_proto::Position::Left,
@@ -2522,6 +2684,7 @@ mod key_map_tests {
             local_fingerprint: String::new(),
             peer_fingerprints: Default::default(),
             spatial_snapshot: None,
+            teleport_fx: mousehop_fx::create(),
             #[cfg(target_os = "macos")]
             user_activity: Default::default(),
         }

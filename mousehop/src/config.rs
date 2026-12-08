@@ -109,9 +109,9 @@ struct TomlClient {
     /// in legacy configs. See [`mousehop_ipc::ClientConfig::network_locks`].
     #[serde(default)]
     network_locks: Option<HashMap<String, IpAddr>>,
-    /// Per-pair clipboard send gate. Absent in legacy configs;
-    /// defaults to `false` so existing pairs don't start
-    /// transmitting clipboard text on upgrade.
+    /// Local per-client clipboard sync gate (send + receive with
+    /// this peer). Absent in legacy configs; defaults to `false`
+    /// so existing pairs don't start syncing clipboard on upgrade.
     clipboard_send: Option<bool>,
     /// Synergy-compatible modifier remap. Absent → identity.
     #[serde(default)]

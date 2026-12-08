@@ -211,6 +211,14 @@
 					"command": "workbench.action.tasks.runTask",
 					"args": ["Launch mousehop (current platform)"]
 				},
+				{
+					"name": "Deploy and Run Exe",
+					"color": "#FFB86C",
+					"tooltip": "Build, install to ~/bin (macOS MousehopDev.app) or %USERPROFILE%\\bin (Windows), launch detached",
+					"useVsCodeApi": true,
+					"command": "workbench.action.tasks.runTask",
+					"args": ["Deploy and run mousehop (current platform)"]
+				},
 			],
 			"defaultColor": "white",
 			"reloadButton": "↻",
@@ -361,6 +369,42 @@
 					"clear": false
 				},
 				"detail": "Launch from final path with debug logging; live-tail panic.log + gui/daemon logs (crashes are written to panic.log)"
+			},
+			{
+				"label": "Deploy and run mousehop (current platform)",
+				"type": "shell",
+				"command": "echo 'Deploy and run mousehop (current platform) supports macOS and Windows only' >&2; exit 1",
+				"osx": {
+					"command": "scripts/build-macos-release.sh && scripts/install-macos.sh && dest=\"$HOME/bin/MousehopDev.app\"; test -d \"$dest\" || { echo \"missing $dest after install\" >&2; exit 1; }; echo \"Launching in background: $dest\"; open \"$dest\"; exit 0",
+					"options": {
+						"cwd": "${workspaceFolder}"
+					}
+				},
+				"windows": {
+					"command": "$ErrorActionPreference='Stop'; & '${workspaceFolder}\\scripts\\build-windows-release.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & '${workspaceFolder}\\scripts\\install-windows.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $exe = Join-Path $env:USERPROFILE 'bin\\mousehop.exe'; if (-not (Test-Path -LiteralPath $exe)) { Write-Error \"missing $exe after install\"; exit 1 }; $wd = Split-Path -Parent $exe; Write-Host \"Launching in background: $exe\"; $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $exe; $psi.WorkingDirectory = $wd; $psi.UseShellExecute = $true; [void][System.Diagnostics.Process]::Start($psi); [Environment]::Exit(0)",
+					"options": {
+						"cwd": "${workspaceFolder}",
+						"shell": {
+							"executable": "powershell.exe",
+							"args": [
+								"-NoProfile",
+								"-Command"
+							]
+						}
+					}
+				},
+				"options": {
+					"cwd": "${workspaceFolder}"
+				},
+				"problemMatcher": [],
+				"presentation": {
+					"reveal": "always",
+					"panel": "shared",
+					"focus": false,
+					"close": true,
+					"showReuseMessage": false
+				},
+				"detail": "macOS: build-macos-release.sh → install-macos.sh → open ~/bin/MousehopDev.app; Windows: build → install-windows.ps1 → detach %USERPROFILE%\\bin\\mousehop.exe"
 			},
 			{
 				"label": "Build mousehop (debug)",

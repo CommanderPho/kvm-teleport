@@ -374,12 +374,12 @@ pub struct ClientConfig {
     /// legacy configs and by default.
     #[serde(default)]
     pub network_locks: HashMap<String, IpAddr>,
-    /// Whether changes to this device's clipboard should be
-    /// propagated to this peer. Per-pair gate on the *send* side;
-    /// the receiving peer's `IncomingPeerConfig::clipboard_receive`
-    /// is the matching gate on the receive side. Both must be true
-    /// for clipboard text to flow. Defaults to `false` — clipboard
-    /// is a meaningfully different trust scope than mouse/keyboard.
+    /// Local per-client clipboard sync gate. When true, this host both
+    /// propagates its clipboard to this peer and applies clipboard text
+    /// arriving from this peer. The peer must enable the matching
+    /// toggle on its own outgoing client entry for its participation.
+    /// Defaults to `false` — clipboard is a meaningfully different
+    /// trust scope than mouse/keyboard.
     #[serde(default)]
     pub clipboard_send: bool,
     /// Synergy/Barrier/Deskflow-compatible per-client modifier remap.
@@ -455,13 +455,6 @@ pub struct IncomingPeerConfig {
     /// on either side or the peer's mDNS record didn't match the
     /// IP it connected from.
     pub last_hostname: Option<String>,
-    /// Whether clipboard text propagated by this peer should be
-    /// applied to the local clipboard. Per-pair gate on the
-    /// *receive* side; the sending peer's
-    /// `ClientConfig::clipboard_send` is the matching gate on the
-    /// send side. Both must be true for clipboard text to flow.
-    /// Defaults to `false`.
-    pub clipboard_receive: bool,
 }
 
 impl Default for IncomingPeerConfig {
@@ -472,7 +465,6 @@ impl Default for IncomingPeerConfig {
             mouse_sensitivity: 1.0,
             last_addr: None,
             last_hostname: None,
-            clipboard_receive: false,
         }
     }
 }
@@ -481,6 +473,10 @@ impl<'de> Deserialize<'de> for IncomingPeerConfig {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         // Legacy: a bare string is just the description.
         // Current: a struct with description + post-processing fields.
+        // Older configs may still carry a `clipboard_receive` field;
+        // it is ignored — clipboard sync is gated solely by
+        // `ClientConfig::clipboard_send` on the matching outgoing
+        // client.
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Repr {
@@ -495,8 +491,6 @@ impl<'de> Deserialize<'de> for IncomingPeerConfig {
                 last_addr: Option<String>,
                 #[serde(default)]
                 last_hostname: Option<String>,
-                #[serde(default)]
-                clipboard_receive: bool,
             },
         }
         fn default_sensitivity() -> f64 {
@@ -513,14 +507,12 @@ impl<'de> Deserialize<'de> for IncomingPeerConfig {
                 mouse_sensitivity,
                 last_addr,
                 last_hostname,
-                clipboard_receive,
             } => Self {
                 description,
                 natural_scroll,
                 mouse_sensitivity,
                 last_addr,
                 last_hostname,
-                clipboard_receive,
             },
         })
     }
@@ -807,8 +799,9 @@ pub enum FrontendRequest {
     SetIncomingPeerSensitivity(String, f64),
     /// turn mDNS-SD discovery on or off
     SetMdnsDiscovery(bool),
-    /// Toggle whether clipboard changes on this device propagate to
-    /// the given outgoing client. Per-pair send-side gate.
+    /// Toggle local clipboard sync with the given outgoing client.
+    /// When enabled, this host both sends clipboard text to the peer
+    /// and accepts clipboard text from it.
     SetClientClipboardSend(ClientHandle, bool),
     /// Replace the Synergy-compatible modifier remap for an outgoing client.
     SetClientKeyMap(ClientHandle, ClientKeyMap),
@@ -828,10 +821,6 @@ pub enum FrontendRequest {
     /// GUI only sends the chosen IP. Numeric only (never a hostname)
     /// so re-resolution can't repoint the lock. Persisted; sticky.
     SetNetworkLock(ClientHandle, IpAddr),
-    /// Toggle whether clipboard text from the given authorized peer
-    /// is applied to this device's clipboard. Per-pair receive-side
-    /// gate, keyed on the peer's TLS certificate fingerprint.
-    SetIncomingPeerClipboardReceive(String, bool),
     /// Add a host-OS app identifier to the clipboard suppression
     /// list — that app's clipboard contents will never be
     /// broadcast to peers. The kind is implicit from the OS the
@@ -999,19 +988,17 @@ mod tests {
         let peer: IncomingPeerConfig = serde_json::from_str(json).unwrap();
         assert_eq!(peer.description, "my laptop");
         assert!(!peer.natural_scroll);
-        assert!(!peer.clipboard_receive);
         assert_eq!(peer.mouse_sensitivity, 1.0);
     }
 
     #[test]
-    fn incoming_peer_full_with_clipboard_receive_round_trips() {
+    fn incoming_peer_full_round_trips() {
         let original = IncomingPeerConfig {
             description: "laptop".into(),
             natural_scroll: true,
             mouse_sensitivity: 1.5,
             last_addr: Some("10.0.0.1".into()),
             last_hostname: Some("foo.local".into()),
-            clipboard_receive: true,
         };
         let s = serde_json::to_string(&original).unwrap();
         let decoded: IncomingPeerConfig = serde_json::from_str(&s).unwrap();
@@ -1019,22 +1006,24 @@ mod tests {
     }
 
     #[test]
-    fn incoming_peer_legacy_full_without_clipboard_receive_defaults_false() {
-        // A v0 "Full" entry (struct shape but no clipboard_receive
-        // field) must default the new field to false rather than
-        // refusing to decode.
+    fn incoming_peer_legacy_clipboard_receive_is_ignored() {
+        // Pre-unification configs stored clipboard_receive on the
+        // authorized peer. Decode must succeed and drop the field —
+        // sync is now gated by ClientConfig::clipboard_send only.
         let json = r#"{
             "description": "laptop",
             "natural_scroll": true,
             "mouse_sensitivity": 1.5,
             "last_addr": "10.0.0.1",
-            "last_hostname": "foo.local"
+            "last_hostname": "foo.local",
+            "clipboard_receive": true
         }"#;
         let peer: IncomingPeerConfig = serde_json::from_str(json).unwrap();
         assert_eq!(peer.description, "laptop");
         assert!(peer.natural_scroll);
         assert_eq!(peer.mouse_sensitivity, 1.5);
-        assert!(!peer.clipboard_receive);
+        let encoded = serde_json::to_string(&peer).unwrap();
+        assert!(!encoded.contains("clipboard_receive"));
     }
 
     #[test]

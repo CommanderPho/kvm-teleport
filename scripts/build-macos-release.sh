@@ -44,8 +44,8 @@ echo "==> rustc host: $rustc_host (Homebrew: $brew_prefix)"
 echo "==> rustc: $(command -v rustc)"
 echo "==> ensuring stable Mousehop Dev code-signing identity"
 scripts/create-macos-dev-cert.sh
-echo "==> generating icons"
-scripts/makeicns.sh
+echo "==> generating icons (DEV-badged for local MousehopDev.app)"
+scripts/makeicns.sh ./assets/icons/png/mousehop-DEV-512.png
 
 echo "==> cargo bundle --release (from mousehop/)"
 (cd mousehop && cargo bundle --release)

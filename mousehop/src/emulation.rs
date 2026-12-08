@@ -9,6 +9,7 @@ use input_event::{
     display::{DisplayEdge, DisplayLayout},
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
+use mousehop_fx::{Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout};
 use mousehop_ipc::IncomingPeerConfig;
 use mousehop_proto::{
     CAP_SHARED_WORKSPACE, CAP_TRANSACTIONAL_HANDOVER, HandoverWarpStatus, HostInputState,
@@ -17,8 +18,9 @@ use mousehop_proto::{
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -195,6 +197,27 @@ fn entry_edge(pos: Position) -> DisplayEdge {
     }
 }
 
+/// Pick the display edge nearest to an absolute landing point.
+fn nearest_edge_for_point(layout: &DisplayLayout, x: i32, y: i32) -> DisplayEdge {
+    let Some(bounds) = layout.bounds() else {
+        return DisplayEdge::Left;
+    };
+    let left_d = (x - bounds.x()).unsigned_abs();
+    let right_d = (bounds.right() - 1 - x).unsigned_abs();
+    let top_d = (y - bounds.y()).unsigned_abs();
+    let bottom_d = (bounds.bottom() - 1 - y).unsigned_abs();
+    let min = left_d.min(right_d).min(top_d).min(bottom_d);
+    if min == left_d {
+        DisplayEdge::Left
+    } else if min == right_d {
+        DisplayEdge::Right
+    } else if min == top_d {
+        DisplayEdge::Top
+    } else {
+        DisplayEdge::Bottom
+    }
+}
+
 /// emulation handling events received from a listener
 pub(crate) struct Emulation {
     task: JoinHandle<()>,
@@ -256,13 +279,13 @@ pub(crate) enum EmulationEvent {
         fingerprint: String,
         state: HostInputState,
     },
-    /// Authorized peer at `addr` delivered a clipboard frame whose
-    /// receive-side gate evaluated true. The local clipboard has
+    /// Peer at `addr` delivered a clipboard frame whose local
+    /// per-client sync gate evaluated true. The local clipboard has
     /// already been updated by [`ListenTask`]; Service consumes
     /// this event to refresh the `ClipboardMonitor`'s
     /// last-known-content (so the next poll doesn't re-emit it as a
     /// fresh local change) and to fan the payload out to other
-    /// authorized peers whose `clipboard_send` is true.
+    /// outgoing clients whose `clipboard_send` is true.
     /// `from_fingerprint` is the *originator*'s certificate
     /// fingerprint stamped on the wire — distinct from the
     /// fingerprint of the peer at `addr` when the message has
@@ -309,6 +332,14 @@ enum EmulationRequest {
     /// change, and whenever the user adjusts a peer's natural-scroll
     /// or sensitivity from the GUI.
     SetIncomingPeers(HashMap<String, IncomingPeerConfig>),
+    /// Replace the local clipboard-sync allow lists. Built from
+    /// outgoing clients with `clipboard_send` — fingerprints when
+    /// known, plus all known IPs as a fallback before the peer cert
+    /// is learned.
+    SetClipboardSyncAllow {
+        fingerprints: HashSet<String>,
+        ips: HashSet<IpAddr>,
+    },
     /// Send protocol events to every inbound peer that negotiated
     /// [`CAP_SHARED_WORKSPACE`].
     BroadcastProto(Vec<ProtoEvent>),
@@ -324,6 +355,7 @@ impl Emulation {
     pub(crate) fn new(
         backend: Option<input_emulation::Backend>,
         listener: MousehopListener,
+        teleport_fx: Arc<dyn TeleportFx>,
     ) -> Self {
         let emulation_proxy = EmulationProxy::new(backend);
         let (request_tx, request_rx) = channel();
@@ -335,8 +367,11 @@ impl Emulation {
             event_tx,
             addr_to_fingerprint: HashMap::new(),
             incoming_peers: HashMap::new(),
+            clipboard_sync_fps: HashSet::new(),
+            clipboard_sync_ips: HashSet::new(),
             locked_hosts: HashSet::new(),
             latest_host_input_states: HashMap::new(),
+            teleport_fx,
         };
         let task = spawn_local(emulation_task.run());
         Self {
@@ -383,6 +418,18 @@ impl Emulation {
             .expect("channel closed")
     }
 
+    /// Push which peers this host will accept clipboard from, derived
+    /// from outgoing clients with `clipboard_send`.
+    pub(crate) fn set_clipboard_sync_allow(
+        &self,
+        fingerprints: HashSet<String>,
+        ips: HashSet<IpAddr>,
+    ) {
+        self.request_tx
+            .send(EmulationRequest::SetClipboardSyncAllow { fingerprints, ips })
+            .expect("channel closed")
+    }
+
     pub(crate) fn broadcast_proto(&self, events: Vec<ProtoEvent>) {
         let _ = self
             .request_tx
@@ -424,6 +471,13 @@ struct ListenTask {
     /// and on `SetIncomingPeers` to build the per-handle
     /// `ReceivePostProcessing` snapshots that go into InputEmulation.
     incoming_peers: HashMap<String, IncomingPeerConfig>,
+    /// TLS fingerprints of outgoing clients with `clipboard_send`.
+    /// Clipboard frames whose immediate sender matches are applied.
+    clipboard_sync_fps: HashSet<String>,
+    /// Known IPs of outgoing clients with `clipboard_send`. Fallback
+    /// when the peer fingerprint is not yet learned on the outbound
+    /// connection.
+    clipboard_sync_ips: HashSet<IpAddr>,
     /// Peers that have authoritatively reported themselves locked. Input from
     /// these addresses is dropped until a confirmed unlock, guarding against
     /// queued/reordered datagrams after the sender released capture.
@@ -432,9 +486,26 @@ struct ListenTask {
     /// A generation number prevents a delayed Locked retry from overriding a
     /// newer Unlocked transition after recovery has completed.
     latest_host_input_states: HashMap<SocketAddr, (u32, HostInputState)>,
+    /// Soft edge pulse + portal flash after a successful enter warp.
+    teleport_fx: Arc<dyn TeleportFx>,
 }
 
 impl ListenTask {
+    fn play_enter_fx(
+        &self,
+        layout: Option<&DisplayLayout>,
+        edge: DisplayEdge,
+        portal: PortalPoint,
+    ) {
+        let Some(layout) = layout else {
+            return;
+        };
+        let Some(segment) = enter_segment_from_layout(layout, edge, portal) else {
+            return;
+        };
+        self.teleport_fx.play(FxPhase::Enter, segment, portal);
+    }
+
     fn post_processing_for_addr(&self, addr: SocketAddr) -> ReceivePostProcessing {
         self.addr_to_fingerprint
             .get(&addr)
@@ -723,6 +794,13 @@ impl ListenTask {
                                     .await
                                 {
                                     Some(EdgeWarpOutcome::Applied(layout)) => {
+                                        let edge =
+                                            nearest_edge_for_point(&layout, local_x, local_y);
+                                        self.play_enter_fx(
+                                            Some(&layout),
+                                            edge,
+                                            PortalPoint::new(local_x, local_y),
+                                        );
                                         (Some(layout), HandoverWarpStatus::Applied)
                                     }
                                     Some(EdgeWarpOutcome::Unsupported) => (
@@ -899,6 +977,11 @@ impl ListenTask {
                                         .await
                                     {
                                         Some(EdgeWarpOutcome::Applied(layout)) => {
+                                            let portal = layout
+                                                .project_fraction(edge, f64::from(cross_fraction))
+                                                .map(|(x, y)| PortalPoint::new(x, y))
+                                                .unwrap_or(PortalPoint::new(0, 0));
+                                            self.play_enter_fx(Some(&layout), edge, portal);
                                             (Some(layout), HandoverWarpStatus::Applied)
                                         }
                                         Some(EdgeWarpOutcome::Unsupported) => {
@@ -1080,14 +1163,15 @@ impl ListenTask {
                                 }
                             }
                             ProtoEvent::Clipboard { from_fingerprint, content } => {
-                                let receive_ok = self.addr_to_fingerprint
+                                let fp_ok = self
+                                    .addr_to_fingerprint
                                     .get(&addr)
-                                    .and_then(|fp| self.incoming_peers.get(fp))
-                                    .map(|peer| peer.clipboard_receive)
-                                    .unwrap_or(false);
+                                    .is_some_and(|fp| self.clipboard_sync_fps.contains(fp));
+                                let ip_ok = self.clipboard_sync_ips.contains(&addr.ip());
+                                let receive_ok = fp_ok || ip_ok;
                                 if !receive_ok {
                                     log::debug!(
-                                        "dropping clipboard frame from {addr}: clipboard_receive disabled or unauthorized peer"
+                                        "dropping clipboard frame from {addr}: no local client with clipboard_send for this peer"
                                     );
                                 } else {
                                     // Inject locally via the same
@@ -1264,10 +1348,20 @@ impl ListenTask {
                                     log::info!(
                                         "[cursor-pos] recv pos={pos:?} nx={nx:.3} ny={ny:.3} — projecting onto {edge:?} display contour"
                                     );
-                                    let _ = self
+                                    match self
                                         .emulation_proxy
                                         .warp_cursor_to_edge(edge, f64::from(cross_fraction))
-                                        .await;
+                                        .await
+                                    {
+                                        Some(EdgeWarpOutcome::Applied(layout)) => {
+                                            let portal = layout
+                                                .project_fraction(edge, f64::from(cross_fraction))
+                                                .map(|(x, y)| PortalPoint::new(x, y))
+                                                .unwrap_or(PortalPoint::new(0, 0));
+                                            self.play_enter_fx(Some(&layout), edge, portal);
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                             _ => {}
@@ -1436,6 +1530,10 @@ impl ListenTask {
                                 }).await;
                             }
                         }
+                    }
+                    EmulationRequest::SetClipboardSyncAllow { fingerprints, ips } => {
+                        self.clipboard_sync_fps = fingerprints;
+                        self.clipboard_sync_ips = ips;
                     }
                     EmulationRequest::Terminate => break,
                 },
