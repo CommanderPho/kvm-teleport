@@ -22,3 +22,7 @@ MousehopDev.app/
 desktop.ini
 mousehop-windows-x86_64
 mousehop-windows-x86_64.zip
+
+# Change Clusters (local metadata — do not commit)
+.vscode/change-clusters/
+.change-clusters/

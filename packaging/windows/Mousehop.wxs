@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX v5 package for the staged Windows payload
+  (target/release/mousehop-windows: mousehop.exe + GTK DLLs + SVG loader).
+
+  Built by scripts/package-windows-msi.ps1:
+    wix build -arch x64 -ext WixToolset.UI.wixext
+      -b Stage=<stage-dir>
+      -d ProductVersion=<cargo-workspace-version>
+      packaging/windows/Mousehop.wxs
+      -o target/release/mousehop-windows-x86_64.msi
+
+  UpgradeCode is fixed forever for this product family — do not change it
+  unless side-by-side install with older Mousehop MSI versions is intentional.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+    Name="Mousehop"
+    Manufacturer="Mousehop"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="C8E5F2A1-7B3D-4E9F-A1C2-9D8E7F6A5B4C"
+    Scope="perMachine"
+    Language="1033">
+
+    <SummaryInformation
+      Description="Software KVM Switch — share mouse and keyboard across machines on the local network"
+      Manufacturer="Mousehop" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed. Remove it before installing this version." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPHELPLINK" Value="https://github.com/jondkinney/mousehop" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jondkinney/mousehop" />
+    <Property Id="ARPPRODUCTICON" Value="MousehopIcon" />
+
+    <!-- Default INSTALLFOLDER is ProgramFiles6432Folder\Manufacturer\ProductName;
+         override to the flatter Program Files\Mousehop layout. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Mousehop" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Mousehop" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Mousehop" Level="1">
+      <!-- Harvest GTK DLLs + gdk-pixbuf loader tree; exe is authored below
+           so it can own the Start Menu shortcut. -->
+      <Files Directory="INSTALLFOLDER" Include="!(bindpath.Stage)\**">
+        <Exclude Files="!(bindpath.Stage)\mousehop.exe" />
+      </Files>
+
+      <Component Id="MousehopExe" Directory="INSTALLFOLDER" Guid="B1D4E6F8-2A3C-4B5D-9E0F-1A2B3C4D5E6F">
+        <File Id="MousehopExe" Source="!(bindpath.Stage)\mousehop.exe" KeyPath="yes" />
+        <Shortcut
+          Id="StartMenuShortcut"
+          Name="Mousehop"
+          Description="Mousehop — software KVM"
+          Directory="ApplicationProgramsFolder"
+          Target="[INSTALLFOLDER]mousehop.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="MousehopIcon" />
+      </Component>
+
+      <!-- KeyPath for the Start Menu folder so it is removed on uninstall. -->
+      <Component Id="ApplicationProgramsFolderCleanup" Directory="ApplicationProgramsFolder" Guid="D2E3F4A5-6B7C-8D9E-0F1A-2B3C4D5E6F70">
+        <RemoveFolder Id="RemoveApplicationProgramsFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\Mousehop"
+          Name="InstallFolder"
+          Type="string"
+          Value="[INSTALLFOLDER]"
+          KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- Only checked-in Windows icon today (DEV-badged). ARP + Start Menu
+         use it; the exe may also embed the same glyph when MOUSEHOP_DEV_ICON=1. -->
+    <Icon Id="MousehopIcon" SourceFile="!(bindpath.Icon)\mousehop-DEV.ico" />
+
+    <ui:WixUI Id="WixUI_Minimal" />
+  </Package>
+</Wix>

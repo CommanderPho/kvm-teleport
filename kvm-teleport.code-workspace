@@ -381,7 +381,7 @@
 					}
 				},
 				"windows": {
-					"command": "$ErrorActionPreference='Stop'; & '${workspaceFolder}\\scripts\\build-windows-release.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & '${workspaceFolder}\\scripts\\install-windows.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $exe = Join-Path $env:USERPROFILE 'bin\\mousehop.exe'; if (-not (Test-Path -LiteralPath $exe)) { Write-Error \"missing $exe after install\"; exit 1 }; $wd = Split-Path -Parent $exe; Write-Host \"Launching in background: $exe\"; $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $exe; $psi.WorkingDirectory = $wd; $psi.UseShellExecute = $true; [void][System.Diagnostics.Process]::Start($psi); [Environment]::Exit(0)",
+					"command": "$ErrorActionPreference='Stop'; & '${workspaceFolder}\\scripts\\build-windows-release.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; & '${workspaceFolder}\\scripts\\install-windows.ps1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; $exe = Join-Path $env:ProgramFiles 'Mousehop\\mousehop.exe'; if (-not (Test-Path -LiteralPath $exe)) { Write-Error \"missing $exe after install\"; exit 1 }; $wd = Split-Path -Parent $exe; Write-Host \"Launching in background: $exe\"; $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $exe; $psi.WorkingDirectory = $wd; $psi.UseShellExecute = $true; [void][System.Diagnostics.Process]::Start($psi); [Environment]::Exit(0)",
 					"options": {
 						"cwd": "${workspaceFolder}",
 						"shell": {
@@ -404,7 +404,7 @@
 					"close": true,
 					"showReuseMessage": false
 				},
-				"detail": "macOS: build-macos-release.sh → install-macos.sh → open ~/bin/MousehopDev.app; Windows: build → install-windows.ps1 → detach %USERPROFILE%\\bin\\mousehop.exe"
+				"detail": "macOS: build-macos-release.sh → install-macos.sh → open ~/bin/MousehopDev.app; Windows: build → install-windows.ps1 (MSI) → detach Program Files\\Mousehop\\mousehop.exe"
 			},
 			{
 				"label": "Build mousehop (debug)",

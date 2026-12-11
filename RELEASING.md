@@ -15,7 +15,9 @@ is no release script to run.
    - creates the `vX.Y.Z` tag and the GitHub Release.
 4. The GitHub Release fires the packaging workflows automatically:
    - `release.yml` — Linux / Windows / macOS binaries + DMGs, and the
-     Flatpak bundle;
+     Flatpak bundle. Windows attaches both the portable
+     `mousehop-windows-x86_64.zip` and the per-machine
+     `mousehop-windows-x86_64.msi` (WiX v5 over the staged GTK payload);
    - `aur-publish.yml` — pushes the updated package to the AUR.
 
 No local steps, no `release.sh`.

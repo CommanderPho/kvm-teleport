@@ -99,9 +99,30 @@ It can be used as a remote control for any device supported by Mousehop.
 <details>
     <summary>Windows</summary>
 
-- Download `mousehop-windows-x86_64.zip` from the releases page and extract it somewhere permanent — the GTK DLLs next to `mousehop.exe` are required, so keep the folder intact
-- Run `mousehop.exe`. No console window appears, and none has to stay open
-- After a local release build (`scripts/build-windows-release.ps1`), `scripts/install-windows.ps1` copies `mousehop.exe` into `%USERPROFILE%\bin` and adds a **Mousehop** shortcut under the Start Menu (GTK must already be on `PATH` from the gvsbuild setup)
+**Installer (recommended).** Download `mousehop-windows-x86_64.msi` from the
+[releases page](https://github.com/jondkinney/mousehop/releases) and run it:
+
+- Installs to `C:\Program Files\Mousehop\` (exe + GTK DLLs + SVG tray loader)
+- Adds a **Mousehop** Start Menu shortcut
+- Requires elevation (UAC); shows under Settings → Apps
+- Unsigned builds may trigger SmartScreen — choose **More info** → **Run anyway**
+- Uninstall from Settings → Apps → **Mousehop**, or
+  `msiexec /x path\to\mousehop-windows-x86_64.msi`
+
+Launch **Mousehop** from the Start Menu. No console window appears, and none has
+to stay open. The installed binary is
+`C:\Program Files\Mousehop\mousehop.exe`.
+
+**Portable zip.** Download `mousehop-windows-x86_64.zip`, extract it somewhere
+permanent, and run `mousehop.exe`. Keep the folder intact — the GTK DLLs next to
+the exe are required. Prefer the MSI for daily use so upgrades and uninstall go
+through Apps & Features.
+
+**Local build → install.** After
+`scripts/build-windows-release.ps1`, run `scripts/install-windows.ps1` to package
+the MSI and install it. Packaging needs [WiX Toolset v5](https://wixtoolset.org/)
+on PATH (see [Windows development](#windows) below); end users of a release MSI
+do not need WiX or the gvsbuild GTK stack.
 
 **Notification area.** Closing the settings window does not quit Mousehop — it
 hides to the notification area (the "system tray") and keeps sharing input.
@@ -116,7 +137,8 @@ it visible, or find it under Settings → Personalization → Taskbar → Other 
 tray icons.
 
 **Start with Windows.** Press <kbd>Win</kbd>+<kbd>R</kbd>, run `shell:startup`,
-and drop a shortcut to `mousehop.exe` into the folder that opens.
+and drop a shortcut to `C:\Program Files\Mousehop\mousehop.exe` (or your portable
+`mousehop.exe`) into the folder that opens.
 
 **Command line.** `mousehop.exe` is a GUI application, so it prints to the
 terminal only when you give it something to do — `mousehop.exe cli list`,
@@ -152,7 +174,7 @@ Linux in `~/.local/state/mousehop/`.
 First make sure to [install the necessary dependencies](#installing-dependencies-for-development--compiling-from-source).
 
 Precompiled release binaries for Windows, MacOS and Linux are available in the [releases section](https://github.com/jondkinney/mousehop/releases).
-For Windows, the depenedencies are included in the .zip file, for other operating systems see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
+For Windows, prefer the `.msi` installer; the portable `.zip` also includes the GTK dependencies. For other operating systems see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
 
 Alternatively, the `mousehop` binary can be compiled from source (see below).
 
@@ -383,13 +405,13 @@ Set-Location C:\gtk-build
 gvsbuild build --vs-ver vs2026 --msys-dir=C:\msys64 --configuration release gtk4 libadwaita
 ```
 
-Release packaging also builds `librsvg` (SVG tray icon). The release zip and
-`scripts/build-windows-release.ps1` stage not only `bin\*.dll` but also the
+Release packaging also builds `librsvg` (SVG tray icon). The release zip, MSI,
+and `scripts/build-windows-release.ps1` stage not only `bin\*.dll` but also the
 gdk-pixbuf SVG loader tree (`lib\gdk-pixbuf-2.0\2.10.0\loaders\pixbufloader_svg.dll`
 plus `loaders.cache`). Without that loader, a side-by-side GTK copy shadows a
 working install on `PATH` and the notification-area glyph stays blank (a
 bundled PNG fallback still shows an icon). CI builds `gtk4` + `libadwaita`
-only; that is enough to compile. To match the release zip deps:
+only; that is enough to compile. To match the release zip / MSI deps:
 
 ```powershell
 gvsbuild build --vs-ver vs2026 --msys-dir=C:\msys64 --configuration release gtk4 libadwaita librsvg
@@ -479,20 +501,58 @@ releases leave the env unset and ship without that badge.
 
 `target\release\mousehop.exe` (and the debug build) need the GTK DLLs from
 `C:\gtk-build\gtk\x64\release\bin` on `PATH`, or copied next to the exe (as the
-release zip / `scripts/build-windows-release.ps1` stage does). When copying
+release zip / MSI / `scripts/build-windows-release.ps1` stage does). When copying
 DLLs beside the exe, also ship the gdk-pixbuf SVG loader under
 `lib\gdk-pixbuf-2.0\2.10.0\` so the tray icon can rasterize the SVG glyph.
 
-To install the staged release for daily use:
+#### 5. Package and install the MSI
+
+The MSI is a per-machine WiX v5 installer that harvests the staged folder into
+`C:\Program Files\Mousehop\` (same payload as the portable zip: exe, GTK DLLs,
+SVG loader tree) and adds a Start Menu shortcut. Authoring lives in
+[`packaging/windows/Mousehop.wxs`](packaging/windows/Mousehop.wxs). Product
+version comes from `[workspace.package] version` in the root `Cargo.toml`.
+GitHub Release CI builds and uploads both
+`mousehop-windows-x86_64.zip` and `mousehop-windows-x86_64.msi`.
+
+**One-time packaging prereq** (.NET SDK required; end users of a release MSI do
+not need this):
+
+```powershell
+dotnet tool install --global wix --version 5.0.2
+wix extension add -g WixToolset.UI.wixext/5.0.2
+wix --version   # expect 5.x
+```
+
+**Build + install for daily use** (UAC prompt for `msiexec`):
 
 ```powershell
 scripts/build-windows-release.ps1
 scripts/install-windows.ps1
 ```
 
-That copies only `mousehop.exe` into `%USERPROFILE%\bin\mousehop.exe` and
-creates a Start Menu shortcut named **Mousehop**. GTK DLLs stay on `PATH`
-(not duplicated into `~\bin`).
+`install-windows.ps1` will run the release build if the stage folder is missing,
+then call `scripts/package-windows-msi.ps1` and `msiexec /i` (quiet `/qn` by
+default). Installed path: `C:\Program Files\Mousehop\mousehop.exe`.
+
+**Package only** (produce the MSI without installing):
+
+```powershell
+scripts/build-windows-release.ps1
+scripts/package-windows-msi.ps1
+# → target\release\mousehop-windows-x86_64.msi
+```
+
+| Env var | Purpose |
+| --- | --- |
+| `MOUSEHOP_WINDOWS_STAGE` | Override stage dir (default `target\release\mousehop-windows`) |
+| `MOUSEHOP_MSI_OUT` | Override MSI output path |
+| `MOUSEHOP_MSI_UI=1` | Show the WiX installer UI instead of quiet `/qn` |
+| `MOUSEHOP_GTK_ROOT` | Override gvsbuild prefix for `build-windows-release.ps1` |
+
+Uninstall from Settings → Apps → **Mousehop**, or
+`msiexec /x target\release\mousehop-windows-x86_64.msi`. Re-running a newer MSI
+upgrades in place (fixed UpgradeCode in `Mousehop.wxs`).
 
 Verify:
 

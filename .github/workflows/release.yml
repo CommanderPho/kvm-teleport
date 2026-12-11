@@ -165,11 +165,23 @@ jobs:
         ) -join "`n"
         Set-Content -Path (Join-Path $stage "lib\gdk-pixbuf-2.0\2.10.0\loaders.cache") -Value $cache -Encoding ascii -NoNewline
         Compress-Archive -Path "$stage\*" -DestinationPath mousehop-windows-x86_64.zip
-    - name: Attach archive to the release
+    - name: Install WiX Toolset v5
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add -g WixToolset.UI.wixext/5.0.2
+        wix --version
+    - name: Create MSI
+      run: |
+        $env:MOUSEHOP_WINDOWS_STAGE = (Resolve-Path -LiteralPath mousehop-windows).Path
+        $env:MOUSEHOP_MSI_OUT = Join-Path $pwd "mousehop-windows-x86_64.msi"
+        powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-windows-msi.ps1
+    - name: Attach archive and MSI to the release
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.tag }}
-      run: gh release upload "$env:TAG" mousehop-windows-x86_64.zip --clobber --repo "$env:GITHUB_REPOSITORY"
+      run: |
+        gh release upload "$env:TAG" mousehop-windows-x86_64.zip --clobber --repo "$env:GITHUB_REPOSITORY"
+        gh release upload "$env:TAG" mousehop-windows-x86_64.msi --clobber --repo "$env:GITHUB_REPOSITORY"
 
   macos-release-build:
     runs-on: macos-15-intel
