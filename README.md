@@ -121,8 +121,8 @@ through Apps & Features.
 **Local build → install.** After
 `scripts/build-windows-release.ps1`, run `scripts/install-windows.ps1` to package
 the MSI and install it. Packaging needs [WiX Toolset v5](https://wixtoolset.org/)
-on PATH (see [Windows development](#windows) below); end users of a release MSI
-do not need WiX or the gvsbuild GTK stack.
+on PATH (see **Development → Windows → §5. Package and install the MSI**
+below); end users of a release MSI do not need WiX or the gvsbuild GTK stack.
 
 **Notification area.** Closing the settings window does not quit Mousehop — it
 hides to the notification area (the "system tray") and keeps sharing input.
