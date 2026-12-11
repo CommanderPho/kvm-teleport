@@ -57,7 +57,16 @@ impl TeleportFx for WindowsFx {
         });
         let ptr = Box::into_raw(boxed) as usize;
         unsafe {
-            let _ = PostThreadMessageW(self.thread_id, WM_TELEPORT_PLAY, WPARAM(ptr), LPARAM(0));
+            if let Err(e) =
+                PostThreadMessageW(self.thread_id, WM_TELEPORT_PLAY, WPARAM(ptr), LPARAM(0))
+            {
+                // Reclaim the box so a failed post does not leak.
+                drop(Box::from_raw(ptr as *mut PlayMsg));
+                static WARNED: AtomicBool = AtomicBool::new(false);
+                if !WARNED.swap(true, Ordering::SeqCst) {
+                    log::warn!("teleport FX: PostThreadMessageW failed: {e}");
+                }
+            }
         }
     }
 }
@@ -148,7 +157,7 @@ fn ui_thread_main(ready_tx: SyncSender<Option<u32>>) {
                         anim = Some(a);
                         let _ = SetTimer(None, TIMER_ID, frame_interval_ms() as u32, None);
                     }
-                    Err(e) => log::debug!("teleport FX: start_anim failed: {e}"),
+                    Err(e) => log::warn!("teleport FX: start_anim failed: {e}"),
                 }
                 continue;
             }
@@ -217,7 +226,7 @@ unsafe fn start_anim(play: PlayMsg) -> Result<Anim, String> {
             biHeight: -height, // top-down
             biPlanes: 1,
             biBitCount: 32,
-            biCompression: BI_RGB.0 as u32,
+            biCompression: BI_RGB.0,
             ..Default::default()
         },
         ..Default::default()
@@ -279,12 +288,12 @@ unsafe fn paint_frame(anim: &mut Anim, elapsed_ms: u64) {
         return;
     }
 
-    let mut src_pos = POINT { x: 0, y: 0 };
-    let mut dst_pos = POINT {
+    let src_pos = POINT { x: 0, y: 0 };
+    let dst_pos = POINT {
         x: anim.bounds.x,
         y: anim.bounds.y,
     };
-    let mut size = SIZE {
+    let size = SIZE {
         cx: anim.bounds.width,
         cy: anim.bounds.height,
     };
@@ -297,10 +306,10 @@ unsafe fn paint_frame(anim: &mut Anim, elapsed_ms: u64) {
     let _ = UpdateLayeredWindow(
         anim.hwnd,
         Some(hdc_screen),
-        Some(&mut dst_pos),
-        Some(&mut size),
+        Some(&dst_pos),
+        Some(&size),
         Some(anim.hdc_mem),
-        Some(&mut src_pos),
+        Some(&src_pos),
         COLORREF(0),
         Some(&blend),
         ULW_ALPHA,

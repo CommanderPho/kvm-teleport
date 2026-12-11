@@ -30,6 +30,7 @@ use crate::connect::{ConnectionSession, MousehopConnection, MousehopConnectionEv
 use mousehop_fx::{
     EdgeSegment as FxEdgeSegment, Phase as FxPhase, PortalPoint, TeleportFx,
     enter_segment_around_portal, exit_segment_from_armed, exit_segment_from_position,
+    fallback_segment_around_portal,
 };
 
 pub(crate) struct Capture {
@@ -1490,6 +1491,19 @@ impl CaptureTask {
                                 self.release_capture_handover(capture).await?;
                             }
                         },
+                        // Release-only returns are authoritative even during a
+                        // transactional outbound: no peer CursorPos will follow,
+                        // so waiting for a matching HandoverLeave only adds lag.
+                        ProtoEvent::Leave(mode)
+                            if mode == LEAVE_RELEASE_ONLY
+                                && self.active_client == Some(handle)
+                                && self.active_session == Some(session) =>
+                        {
+                            log::info!(
+                                "releasing capture: peer returned through a release-only edge during transactional handover"
+                            );
+                            self.release_capture(capture).await?;
+                        }
                         ProtoEvent::Leave(mode) => {
                             log::debug!(
                                 "ignoring unscoped Leave({mode}) during transactional handover"
@@ -2221,13 +2235,16 @@ impl CaptureTask {
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
         let reclaim_pos = self.active_client.map(|h| self.get_pos(h));
         self.pending_cross = None;
-        self.notify_peer_of_leave().await;
+        // Drop the local grab before peer Leave I/O so the host is
+        // responsive immediately. Key-up / Leave flush still runs; it
+        // must not gate reclaiming the Windows hooks.
         let result = capture.release().await;
         if result.is_ok() {
             if let Some(pos) = reclaim_pos {
                 self.play_enter_fx_at_position(capture, pos, None);
             }
         }
+        self.notify_peer_of_leave().await;
         result
     }
 
@@ -2251,28 +2268,37 @@ impl CaptureTask {
         portal: Option<(i32, i32)>,
     ) {
         let edge = position_to_display_edge(pos);
-        let Some(layout) = capture.display_layout() else {
-            return;
-        };
-        let Some(base) = exit_segment_from_position(&layout, edge) else {
-            return;
-        };
-        let portal = match portal {
-            Some((x, y)) => PortalPoint::new(x, y),
-            None => {
-                let mid = base.start + base.len() / 2;
-                match edge {
-                    DisplayEdge::Left | DisplayEdge::Right => {
-                        PortalPoint::new(base.coordinate, mid)
+        let (segment, portal) = if let Some(layout) = capture.display_layout() {
+            if let Some(base) = exit_segment_from_position(&layout, edge) {
+                let portal = match portal {
+                    Some((x, y)) => PortalPoint::new(x, y),
+                    None => {
+                        let mid = base.start + base.len() / 2;
+                        match edge {
+                            DisplayEdge::Left | DisplayEdge::Right => {
+                                PortalPoint::new(base.coordinate, mid)
+                            }
+                            DisplayEdge::Top | DisplayEdge::Bottom => {
+                                PortalPoint::new(mid, base.coordinate)
+                            }
+                        }
                     }
-                    DisplayEdge::Top | DisplayEdge::Bottom => {
-                        PortalPoint::new(mid, base.coordinate)
-                    }
-                }
+                };
+                let segment =
+                    enter_segment_around_portal(base, portal, mousehop_fx::ENTER_PORTAL_WINDOW_PX);
+                (segment, portal)
+            } else {
+                let portal = portal
+                    .map(|(x, y)| PortalPoint::new(x, y))
+                    .unwrap_or(PortalPoint::new(0, 0));
+                (fallback_segment_around_portal(edge, portal), portal)
             }
+        } else {
+            let portal = portal
+                .map(|(x, y)| PortalPoint::new(x, y))
+                .unwrap_or(PortalPoint::new(0, 0));
+            (fallback_segment_around_portal(edge, portal), portal)
         };
-        let segment =
-            enter_segment_around_portal(base, portal, mousehop_fx::ENTER_PORTAL_WINDOW_PX);
         self.teleport_fx.play(FxPhase::Enter, segment, portal);
     }
 
@@ -2313,8 +2339,10 @@ impl CaptureTask {
         capture: &mut InputCapture,
     ) -> Result<(), CaptureError> {
         self.pending_cross = None;
+        // Same ordering as release_capture: free local input first.
+        let result = capture.release_no_host_warp().await;
         self.notify_peer_of_leave().await;
-        capture.release_no_host_warp().await
+        result
     }
 
     async fn release_peer_keys(
@@ -2571,27 +2599,7 @@ fn resolve_exit_fx(
     let portal = cursor
         .map(|(x, y)| PortalPoint::new(x, y))
         .unwrap_or(PortalPoint::new(0, 0));
-    let (start, end, coordinate) = match edge {
-        DisplayEdge::Left | DisplayEdge::Right => (
-            portal.y.saturating_sub(80),
-            portal.y.saturating_add(80),
-            portal.x,
-        ),
-        DisplayEdge::Top | DisplayEdge::Bottom => (
-            portal.x.saturating_sub(80),
-            portal.x.saturating_add(80),
-            portal.y,
-        ),
-    };
-    (
-        FxEdgeSegment {
-            edge,
-            start,
-            end,
-            coordinate,
-        },
-        portal,
-    )
+    (fallback_segment_around_portal(edge, portal), portal)
 }
 
 fn match_armed_route(

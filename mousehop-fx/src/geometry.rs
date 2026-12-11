@@ -173,6 +173,37 @@ pub fn enter_segment_around_portal(
     }
 }
 
+/// Last-resort segment when display layout is unavailable: a short window
+/// around the portal on the named edge (same geometry as capture's exit FX
+/// fallback).
+pub fn fallback_segment_around_portal(edge: DisplayEdge, portal: PortalPoint) -> EdgeSegment {
+    let half = ENTER_PORTAL_WINDOW_PX / 2;
+    let (start, end, coordinate) = match edge {
+        DisplayEdge::Left | DisplayEdge::Right => (
+            portal.y.saturating_sub(half),
+            portal
+                .y
+                .saturating_add(half)
+                .max(portal.y.saturating_sub(half) + 1),
+            portal.x,
+        ),
+        DisplayEdge::Top | DisplayEdge::Bottom => (
+            portal.x.saturating_sub(half),
+            portal
+                .x
+                .saturating_add(half)
+                .max(portal.x.saturating_sub(half) + 1),
+            portal.y,
+        ),
+    };
+    EdgeSegment {
+        edge,
+        start,
+        end,
+        coordinate,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +251,15 @@ mod tests {
         assert_eq!(seg.edge, DisplayEdge::Right);
         assert!(seg.start <= 500 && 500 < seg.end);
         assert_eq!(seg.coordinate, 1919);
+    }
+
+    #[test]
+    fn fallback_segment_is_non_empty_around_portal() {
+        let portal = PortalPoint::new(100, 200);
+        let seg = fallback_segment_around_portal(DisplayEdge::Left, portal);
+        assert!(!seg.is_empty());
+        assert_eq!(seg.coordinate, 100);
+        assert!(seg.start <= 200 && 200 < seg.end);
     }
 
     #[test]

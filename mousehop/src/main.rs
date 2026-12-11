@@ -92,12 +92,12 @@ fn run() -> Result<(), MousehopError> {
     let config = config::Config::new()?;
     match config.command() {
         Some(command) => match command {
-            Command::TestEmulation(args) => run_async(emulation_test::run(config, args))?,
-            Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
-            Command::Cli(cli_args) => run_async(mousehop_cli::run(cli_args))?,
+            Command::TestEmulation(args) => run_async(move || emulation_test::run(config, args))?,
+            Command::TestCapture(args) => run_async(move || capture_test::run(config, args))?,
+            Command::Cli(cli_args) => run_async(move || mousehop_cli::run(cli_args))?,
             Command::Daemon => {
                 // if daemon is specified we run the service
-                match run_async(run_service(config)) {
+                match run_async(move || run_service(config)) {
                     Err(MousehopError::Service(ServiceError::IpcListen(
                         IpcListenerCreationError::AlreadyRunning,
                     ))) => log::info!("service already running!"),
@@ -142,7 +142,7 @@ fn run() -> Result<(), MousehopError> {
             #[cfg(not(feature = "gtk"))]
             {
                 // run daemon if gtk is diabled
-                match run_async(run_service(config)) {
+                match run_async(move || run_service(config)) {
                     Err(MousehopError::Service(ServiceError::IpcListen(
                         IpcListenerCreationError::AlreadyRunning,
                     ))) => log::info!("service already running!"),
@@ -155,19 +155,54 @@ fn run() -> Result<(), MousehopError> {
     Ok(())
 }
 
-fn run_async<F, E>(f: F) -> Result<(), MousehopError>
+/// Run an async entrypoint on a current-thread Tokio + LocalSet.
+///
+/// `make` is invoked on the Tokio thread so the future may be `!Send`
+/// (LocalSet / Rc patterns). On macOS the process main thread is reserved
+/// for AppKit (teleport FX); Tokio runs on a background thread instead.
+fn run_async<Make, Fut, E>(make: Make) -> Result<(), MousehopError>
 where
-    F: Future<Output = Result<(), E>>,
+    Make: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), E>>,
+    E: Send + 'static,
     MousehopError: From<E>,
 {
-    // create single threaded tokio runtime
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()?;
+    #[cfg(target_os = "macos")]
+    {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("mousehop-tokio".into())
+            .spawn(move || {
+                let result = (|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_io()
+                        .enable_time()
+                        .build()?;
+                    Ok::<(), MousehopError>(runtime.block_on(LocalSet::new().run_until(make()))?)
+                })();
+                mousehop_fx::macos_stop_main();
+                let _ = done_tx.send(result);
+            })
+            .map_err(io::Error::from)?;
 
-    // run async event loop
-    Ok(runtime.block_on(LocalSet::new().run_until(f))?)
+        mousehop_fx::macos_run_main();
+
+        let result = done_rx.recv().map_err(|_| {
+            io::Error::new(io::ErrorKind::Other, "tokio thread exited without result")
+        })?;
+        join.join()
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "tokio thread panicked"))?;
+        return result;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()?;
+        Ok(runtime.block_on(LocalSet::new().run_until(make()))?)
+    }
 }
 
 fn start_service() -> Result<Child, io::Error> {

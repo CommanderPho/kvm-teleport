@@ -45,8 +45,15 @@ use input_event::{
 
 use super::{CaptureEvent, Position, display_util};
 
+/// Snapshot of host display rects as `(x, y, width, height)` in the same
+/// virtual-desktop coordinates the mouse hooks use. Updated on the hook
+/// thread whenever displays are re-enumerated; readable from the async
+/// capture task for FX / warp helpers without touching thread-locals.
+pub(crate) type DisplaySnapshot = Arc<Mutex<Vec<(i32, i32, u32, u32)>>>;
+
 pub(crate) struct EventThread {
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
+    display_snapshot: DisplaySnapshot,
     thread: Option<thread::JoinHandle<()>>,
     thread_id: u32,
 }
@@ -54,12 +61,22 @@ pub(crate) struct EventThread {
 impl EventThread {
     pub(crate) fn new(event_tx: Sender<(Position, CaptureEvent)>) -> Self {
         let request_buffer = Default::default();
-        let (thread, thread_id) = start(event_tx, Arc::clone(&request_buffer));
+        let display_snapshot: DisplaySnapshot = Arc::new(Mutex::new(Vec::new()));
+        let (thread, thread_id) = start(
+            event_tx,
+            Arc::clone(&request_buffer),
+            Arc::clone(&display_snapshot),
+        );
         Self {
             request_buffer,
+            display_snapshot,
             thread: Some(thread),
             thread_id,
         }
+    }
+
+    pub(crate) fn display_snapshot(&self) -> DisplaySnapshot {
+        Arc::clone(&self.display_snapshot)
     }
 
     pub(crate) fn release_capture(&self) {
@@ -157,6 +174,8 @@ thread_local! {
     static PREV_POS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// displays and generation counter
     static DISPLAYS: RefCell<(Vec<RECT>, i32)> = const { RefCell::new((Vec::new(), 0)) };
+    /// Process-shared display snapshot published for the async capture task.
+    static DISPLAY_SNAPSHOT: RefCell<Option<DisplaySnapshot>> = const { RefCell::new(None) };
     /// True while the host's session is locked. Set/cleared from the
     /// `WM_WTSSESSION_CHANGE` window message. While true, barrier
     /// crossings are suppressed and any active capture is released —
@@ -199,12 +218,14 @@ fn get_msg() -> Option<MSG> {
 fn start(
     event_tx: Sender<(Position, CaptureEvent)>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
+    display_snapshot: DisplaySnapshot,
 ) -> (thread::JoinHandle<()>, u32) {
     /* condition variable to wait for thead id */
     let thread_id = Arc::new((Condvar::new(), Mutex::new(None)));
     let thread_id_ = Arc::clone(&thread_id);
 
-    let msg_thread = thread::spawn(|| start_routine(thread_id_, event_tx, request_buffer));
+    let msg_thread =
+        thread::spawn(|| start_routine(thread_id_, event_tx, request_buffer, display_snapshot));
 
     /* wait for thread to set its id */
     let (cond, thread_id) = &*thread_id;
@@ -219,8 +240,10 @@ fn start_routine(
     ready: Arc<(Condvar, Mutex<Option<u32>>)>,
     event_tx: Sender<(Position, CaptureEvent)>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
+    display_snapshot: DisplaySnapshot,
 ) {
     EVENT_TX.replace(Some(event_tx));
+    DISPLAY_SNAPSHOT.replace(Some(display_snapshot));
     /* communicate thread id */
     {
         let (cnd, mtx) = &*ready;
@@ -314,6 +337,12 @@ fn start_routine(
             log::warn!("SetTimer for hook watchdog failed — hook auto-recovery disabled");
         }
     }
+
+    // Seed the shared display snapshot before any capture Begin / FX
+    // query so layout is available without waiting for the first move.
+    DISPLAYS.with_borrow_mut(|(displays, generation)| {
+        update_display_regions(displays, generation);
+    });
 
     /* run message loop. mouse / keybrd procs don't actually return
      * a message, so `get_msg() == None` ends the loop; an Exit-typed
@@ -492,7 +521,7 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
     if let Err(e) = try_send_event(
         active,
         CaptureEvent::Begin {
-            cursor: None,
+            cursor: Some(entry_point),
             normalized_cursor: None,
             outbound: None,
         },
@@ -770,9 +799,28 @@ fn update_display_regions(displays: &mut Vec<RECT>, generation: &mut i32) {
     let global_generation = DISPLAY_RESOLUTION_GENERATION.load(Ordering::Acquire);
     if *generation != global_generation {
         enumerate_displays(displays);
+        publish_display_snapshot(displays);
         log::debug!("displays: {displays:?}");
         *generation = global_generation;
     }
+}
+
+fn publish_display_snapshot(display_rects: &[RECT]) {
+    let snapshot = display_rects
+        .iter()
+        .map(|r| {
+            let width = (r.right - r.left).max(0) as u32;
+            let height = (r.bottom - r.top).max(0) as u32;
+            (r.left, r.top, width, height)
+        })
+        .collect::<Vec<_>>();
+    DISPLAY_SNAPSHOT.with_borrow(|slot| {
+        if let Some(shared) = slot.as_ref() {
+            if let Ok(mut guard) = shared.lock() {
+                *guard = snapshot;
+            }
+        }
+    });
 }
 
 fn enumerate_displays(display_rects: &mut Vec<RECT>) {

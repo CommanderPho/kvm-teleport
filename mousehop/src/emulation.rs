@@ -9,7 +9,10 @@ use input_event::{
     display::{DisplayEdge, DisplayLayout},
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
-use mousehop_fx::{Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout};
+use mousehop_fx::{
+    Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout,
+    fallback_segment_around_portal,
+};
 use mousehop_ipc::IncomingPeerConfig;
 use mousehop_proto::{
     CAP_SHARED_WORKSPACE, CAP_TRANSACTIONAL_HANDOVER, HandoverWarpStatus, HostInputState,
@@ -497,12 +500,9 @@ impl ListenTask {
         edge: DisplayEdge,
         portal: PortalPoint,
     ) {
-        let Some(layout) = layout else {
-            return;
-        };
-        let Some(segment) = enter_segment_from_layout(layout, edge, portal) else {
-            return;
-        };
+        let segment = layout
+            .and_then(|layout| enter_segment_from_layout(layout, edge, portal))
+            .unwrap_or_else(|| fallback_segment_around_portal(edge, portal));
         self.teleport_fx.play(FxPhase::Enter, segment, portal);
     }
 
@@ -1348,19 +1348,16 @@ impl ListenTask {
                                     log::info!(
                                         "[cursor-pos] recv pos={pos:?} nx={nx:.3} ny={ny:.3} — projecting onto {edge:?} display contour"
                                     );
-                                    match self
+                                    if let Some(EdgeWarpOutcome::Applied(layout)) = self
                                         .emulation_proxy
                                         .warp_cursor_to_edge(edge, f64::from(cross_fraction))
                                         .await
                                     {
-                                        Some(EdgeWarpOutcome::Applied(layout)) => {
-                                            let portal = layout
-                                                .project_fraction(edge, f64::from(cross_fraction))
-                                                .map(|(x, y)| PortalPoint::new(x, y))
-                                                .unwrap_or(PortalPoint::new(0, 0));
-                                            self.play_enter_fx(Some(&layout), edge, portal);
-                                        }
-                                        _ => {}
+                                        let portal = layout
+                                            .project_fraction(edge, f64::from(cross_fraction))
+                                            .map(|(x, y)| PortalPoint::new(x, y))
+                                            .unwrap_or(PortalPoint::new(0, 0));
+                                        self.play_enter_fx(Some(&layout), edge, portal);
                                     }
                                 }
                             }

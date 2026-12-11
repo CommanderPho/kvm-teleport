@@ -1,14 +1,16 @@
 //! Borderless non-activating NSWindow teleport overlay.
 //!
-//! Uses a strip window + a portal window whose background alphas track the
-//! shared pulse/portal envelopes (avoids custom NSView draw machinery).
+//! All AppKit work runs on the process main thread. The daemon parks main on
+//! [`run_main`] (NSApplication + CFRunLoop) while Tokio runs off-main; [`play`]
+//! hops to the main dispatch queue so overlays actually appear.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::thread;
 use std::time::{Duration, Instant};
 
+use dispatch::Queue;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
@@ -19,7 +21,6 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::TeleportFx;
 use crate::geometry::{EdgeSegment, Phase, PortalPoint};
-use crate::noop::NoopFx;
 use crate::render::{
     PORTAL_RADIUS_PX, STRIP_THICKNESS_PX, frame_interval_ms, portal_alpha, pulse_alpha,
     total_duration_ms,
@@ -40,84 +41,175 @@ impl TeleportFx for MacosFx {
         if segment.is_empty() {
             return;
         }
-        let _ = self.tx.send(PlayMsg {
-            phase,
-            segment,
-            portal,
+        if !APPKIT_RUNNING.load(Ordering::Acquire) {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::SeqCst) {
+                log::warn!(
+                    "teleport FX: AppKit main loop not running yet; overlay will be dropped until it is"
+                );
+            }
+        }
+        if self
+            .tx
+            .send(PlayMsg {
+                phase,
+                segment,
+                portal,
+            })
+            .is_err()
+        {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::SeqCst) {
+                log::warn!("teleport FX: macOS play channel closed");
+            }
+            return;
+        }
+        // Drain plays on the real main thread (AppKit requirement).
+        Queue::main().exec_async(|| {
+            MAIN.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    state.drain_plays();
+                }
+            });
         });
+    }
+}
+
+static APPKIT_RUNNING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static MAIN: RefCell<Option<MainState>> = const { RefCell::new(None) };
+}
+
+struct Active {
+    phase: Phase,
+    started: Instant,
+    strip: Retained<NSWindow>,
+    portal_win: Retained<NSWindow>,
+}
+
+struct MainState {
+    mtm: MainThreadMarker,
+    rx: mpsc::Receiver<PlayMsg>,
+    active: Option<Active>,
+    tick_scheduled: bool,
+}
+
+impl MainState {
+    fn drain_plays(&mut self) {
+        while let Ok(play) = self.rx.try_recv() {
+            if let Some(prev) = self.active.take() {
+                prev.strip.close();
+                prev.portal_win.close();
+            }
+            match start(self.mtm, play) {
+                Ok(a) => {
+                    self.active = Some(a);
+                    self.ensure_tick();
+                }
+                Err(e) => log::warn!("teleport FX: macOS start failed: {e}"),
+            }
+        }
+    }
+
+    fn ensure_tick(&mut self) {
+        if self.tick_scheduled || self.active.is_none() {
+            return;
+        }
+        self.tick_scheduled = true;
+        let delay = Duration::from_millis(frame_interval_ms());
+        Queue::main().exec_after(delay, || {
+            MAIN.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    state.tick_scheduled = false;
+                    state.on_tick();
+                }
+            });
+        });
+    }
+
+    fn on_tick(&mut self) {
+        self.drain_plays();
+        let done = if let Some(a) = self.active.as_ref() {
+            let elapsed = a.started.elapsed().as_millis() as u64;
+            if elapsed >= total_duration_ms() {
+                true
+            } else {
+                apply_alphas(a, elapsed);
+                false
+            }
+        } else {
+            false
+        };
+        if done {
+            if let Some(prev) = self.active.take() {
+                prev.strip.close();
+                prev.portal_win.close();
+            }
+        }
+        if self.active.is_some() {
+            self.ensure_tick();
+        }
     }
 }
 
 pub(crate) fn create() -> Arc<dyn TeleportFx> {
     static WARNED: AtomicBool = AtomicBool::new(false);
     let (tx, rx) = mpsc::channel::<PlayMsg>();
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<bool>(1);
 
-    let spawn = thread::Builder::new()
-        .name("mousehop-teleport-fx".into())
-        .spawn(move || {
-            // SAFETY: daemon accessory thread owns only non-activating overlays.
-            let mtm = unsafe { MainThreadMarker::new_unchecked() };
-            let app = NSApplication::sharedApplication(mtm);
-            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-            let _ = ready_tx.send(true);
-            run_loop(mtm, rx);
-        });
-
-    if spawn.is_err() {
-        if !WARNED.swap(true, Ordering::SeqCst) {
-            log::warn!("teleport FX: failed to spawn macOS overlay thread");
-        }
-        return Arc::new(NoopFx);
-    }
-
-    match ready_rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(true) => Arc::new(MacosFx { tx }),
-        _ => {
+    // Install main-thread state as soon as AppKit main is available. If the
+    // daemon has not parked main yet, queue the install on the main queue.
+    Queue::main().exec_async(move || {
+        let Some(mtm) = MainThreadMarker::new() else {
             if !WARNED.swap(true, Ordering::SeqCst) {
-                log::warn!("teleport FX: macOS overlay thread failed to initialize");
+                log::warn!(
+                    "teleport FX: MainThreadMarker unavailable on main queue — overlays disabled"
+                );
             }
-            Arc::new(NoopFx)
-        }
+            return;
+        };
+        MAIN.with(|slot| {
+            let mut state = MainState {
+                mtm,
+                rx,
+                active: None,
+                tick_scheduled: false,
+            };
+            // Drain any plays that arrived before AppKit was ready.
+            state.drain_plays();
+            *slot.borrow_mut() = Some(state);
+        });
+        log::info!("teleport FX: macOS AppKit overlay ready on main thread");
+    });
+
+    Arc::new(MacosFx { tx })
+}
+
+/// Park the process main thread on AppKit + CFRunLoop. Call from the daemon
+/// main thread after spawning Tokio off-main. Returns when [`stop_main`] runs.
+pub fn run_main() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        log::error!("teleport FX: macos_run_main must be called on the process main thread");
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    APPKIT_RUNNING.store(true, Ordering::Release);
+    log::info!("teleport FX: AppKit main loop starting");
+    unsafe {
+        CFRunLoopRun();
     }
+    APPKIT_RUNNING.store(false, Ordering::Release);
+    log::info!("teleport FX: AppKit main loop stopped");
 }
 
-struct Active {
-    phase: Phase,
-    segment: EdgeSegment,
-    portal: PortalPoint,
-    started: Instant,
-    strip: Retained<NSWindow>,
-    portal_win: Retained<NSWindow>,
-}
-
-fn run_loop(mtm: MainThreadMarker, rx: mpsc::Receiver<PlayMsg>) {
-    let mut active: Option<Active> = None;
-    loop {
-        while let Ok(play) = rx.try_recv() {
-            if let Some(prev) = active.take() {
-                prev.strip.close();
-                prev.portal_win.close();
-            }
-            match start(mtm, play) {
-                Ok(a) => active = Some(a),
-                Err(e) => log::debug!("teleport FX: macOS start failed: {e}"),
-            }
+/// Stop the AppKit CFRunLoop started by [`run_main`].
+pub fn stop_main() {
+    unsafe {
+        let rl = CFRunLoopGetMain();
+        if !rl.is_null() {
+            CFRunLoopStop(rl);
         }
-
-        if let Some(a) = active.as_ref() {
-            let elapsed = a.started.elapsed().as_millis() as u64;
-            if elapsed >= total_duration_ms() {
-                if let Some(prev) = active.take() {
-                    prev.strip.close();
-                    prev.portal_win.close();
-                }
-            } else {
-                apply_alphas(a, elapsed);
-            }
-        }
-
-        thread::sleep(Duration::from_millis(frame_interval_ms()));
     }
 }
 
@@ -139,8 +231,6 @@ fn start(mtm: MainThreadMarker, play: PlayMsg) -> Result<Active, String> {
 
     let active = Active {
         phase: play.phase,
-        segment: play.segment,
-        portal: play.portal,
         started: Instant::now(),
         strip,
         portal_win,
@@ -200,4 +290,11 @@ fn primary_screen_height(mtm: MainThreadMarker) -> f64 {
     NSScreen::mainScreen(mtm)
         .map(|s| s.frame().size.height)
         .unwrap_or(1080.0)
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRunLoopRun();
+    fn CFRunLoopGetMain() -> *mut std::ffi::c_void;
+    fn CFRunLoopStop(rl: *mut std::ffi::c_void);
 }

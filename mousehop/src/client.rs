@@ -649,9 +649,7 @@ impl ClientManager {
     /// Used by Service to push the receive-side allow lists into
     /// Emulation — accept clipboard only from peers this host opted
     /// into syncing with.
-    pub(crate) fn clipboard_sync_allow(
-        &self,
-    ) -> (HashSet<String>, HashSet<IpAddr>) {
+    pub(crate) fn clipboard_sync_allow(&self) -> (HashSet<String>, HashSet<IpAddr>) {
         let mut fingerprints = HashSet::new();
         let mut ips = HashSet::new();
         for (_, (c, s)) in self.clients.borrow().iter() {

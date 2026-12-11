@@ -19,8 +19,14 @@ use std::sync::Arc;
 pub use geometry::{
     ENTER_PORTAL_WINDOW_PX, EdgeSegment, Phase, PortalPoint, enter_segment_around_portal,
     enter_segment_from_layout, exit_segment_from_armed, exit_segment_from_position,
+    fallback_segment_around_portal,
 };
 pub use render::{PORTAL_MS, PULSE_MS, STRIP_THICKNESS_PX};
+
+/// Park the macOS daemon process main thread on AppKit + CFRunLoop.
+/// Tokio must run on a background thread before calling this.
+#[cfg(target_os = "macos")]
+pub use macos::{run_main as macos_run_main, stop_main as macos_stop_main};
 
 /// Fire-and-forget teleport overlay.
 pub trait TeleportFx: Send + Sync {
@@ -36,15 +42,15 @@ pub fn create() -> Arc<dyn TeleportFx> {
 
     #[cfg(windows)]
     {
-        return windows::create();
+        windows::create()
     }
     #[cfg(target_os = "macos")]
     {
-        return macos::create();
+        macos::create()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        return linux::create();
+        linux::create()
     }
     #[cfg(not(any(windows, target_os = "macos", all(unix, not(target_os = "macos")))))]
     {

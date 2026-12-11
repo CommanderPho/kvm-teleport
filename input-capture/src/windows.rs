@@ -8,6 +8,7 @@ use std::task::ready;
 use tokio::sync::mpsc::{Receiver, channel};
 
 use input_event::CrossingModifier;
+use input_event::display::DisplayLayout;
 
 use super::{Capture, CaptureError, CaptureEvent, Position};
 
@@ -47,6 +48,26 @@ impl Capture for WindowsInputCapture {
 
     async fn terminate(&mut self) -> Result<(), CaptureError> {
         Ok(())
+    }
+
+    fn display_bounds(&self) -> Option<(u32, u32)> {
+        let layout = self.display_layout()?;
+        layout.size()
+    }
+
+    fn display_origin(&self) -> (i32, i32) {
+        self.display_layout()
+            .and_then(|layout| layout.origin())
+            .unwrap_or((0, 0))
+    }
+
+    fn display_layout(&self) -> Option<DisplayLayout> {
+        let rects = self.event_thread.display_snapshot().lock().ok()?.clone();
+        if rects.is_empty() {
+            return None;
+        }
+        let layout = DisplayLayout::new(rects);
+        (!layout.is_empty()).then_some(layout)
     }
 }
 

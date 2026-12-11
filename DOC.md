@@ -21,8 +21,8 @@ and owned by the daemon (not the GTK prefs window).
 
 | Platform | Overlay |
 |----------|---------|
-| Windows | Topmost layered HWND |
-| macOS | Borderless non-activating `NSWindow` |
+| Windows | Topmost layered HWND (capture publishes `display_layout` for placement) |
+| macOS | Borderless non-activating `NSWindow` on the real AppKit main thread (daemon parks main on CFRunLoop; Tokio runs off-main) |
 | Linux | Visual-only `zwlr_layer_shell_v1` Overlay (independent of capture) |
 
 Linux compositors without layer-shell (typical stock GNOME) log once and

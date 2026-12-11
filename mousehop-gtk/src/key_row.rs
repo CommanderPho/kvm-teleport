@@ -47,10 +47,7 @@ impl KeyRow {
         // user-change signals (no ping-pong on bind).
         self.refresh_natural_scroll_widget(key_object.natural_scroll());
         self.refresh_sensitivity_widget(key_object.mouse_sensitivity());
-        self.refresh_summary(
-            key_object.natural_scroll(),
-            key_object.mouse_sensitivity(),
-        );
+        self.refresh_summary(key_object.natural_scroll(), key_object.mouse_sensitivity());
         self.refresh_identity_subtitle(&key_object.last_hostname(), &key_object.last_addr());
 
         // Wire the copy-to-clipboard button. The handler reads the
