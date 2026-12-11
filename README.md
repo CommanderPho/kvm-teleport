@@ -897,7 +897,6 @@ The following sections detail the emulation and capture backends provided by mou
 | X11                       |                          |                          |                          |                                        | WIP |
 
 - `layer-shell`: This backend creates a single pixel wide window on the edges of Displays to capture the cursor using the [layer-shell protocol](https://wayland.app/protocols/wlr-layer-shell-unstable-v1).
-- Cursor teleports also flash a soft edge-segment pulse + portal at the exit/entry point (`mousehop-fx`). On Linux that flash needs layer-shell (even when capture uses libei); stock GNOME without layer-shell skips the visual only. Disable with `MOUSEHOP_NO_TELEPORT_FX`.
 - `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) and is supported by GNOME >= 45 or KDE Plasma >= 6.1.
 - Hyprland automatically prefers `layer-shell` capture because monitor hotplug can make its input-capture portal publish transient pointer barriers that tear down the EIS keyboard seat. An explicit backend selection still takes precedence.
 - Current peers exchange their full logical monitor topology, allowing cross-screen entry, return tracking, and cursor warps to follow exposed edges in stepped or negative-origin multi-monitor layouts. Older peers continue to use rectangular display bounds.

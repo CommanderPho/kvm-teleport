@@ -155,54 +155,17 @@ fn run() -> Result<(), MousehopError> {
     Ok(())
 }
 
-/// Run an async entrypoint on a current-thread Tokio + LocalSet.
-///
-/// `make` is invoked on the Tokio thread so the future may be `!Send`
-/// (LocalSet / Rc patterns). On macOS the process main thread is reserved
-/// for AppKit (teleport FX); Tokio runs on a background thread instead.
 fn run_async<Make, Fut, E>(make: Make) -> Result<(), MousehopError>
 where
-    Make: FnOnce() -> Fut + Send + 'static,
+    Make: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), E>>,
-    E: Send + 'static,
     MousehopError: From<E>,
 {
-    #[cfg(target_os = "macos")]
-    {
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let join = std::thread::Builder::new()
-            .name("mousehop-tokio".into())
-            .spawn(move || {
-                let result = (|| {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_io()
-                        .enable_time()
-                        .build()?;
-                    Ok::<(), MousehopError>(runtime.block_on(LocalSet::new().run_until(make()))?)
-                })();
-                mousehop_fx::macos_stop_main();
-                let _ = done_tx.send(result);
-            })
-            .map_err(io::Error::from)?;
-
-        mousehop_fx::macos_run_main();
-
-        let result = done_rx.recv().map_err(|_| {
-            io::Error::new(io::ErrorKind::Other, "tokio thread exited without result")
-        })?;
-        join.join()
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "tokio thread panicked"))?;
-        return result;
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .enable_time()
-            .build()?;
-        Ok(runtime.block_on(LocalSet::new().run_until(make()))?)
-    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    Ok(runtime.block_on(LocalSet::new().run_until(make()))?)
 }
 
 fn start_service() -> Result<Child, io::Error> {

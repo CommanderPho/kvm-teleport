@@ -9,10 +9,6 @@ use input_event::{
     display::{DisplayEdge, DisplayLayout},
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
-use mousehop_fx::{
-    Phase as FxPhase, PortalPoint, TeleportFx, enter_segment_from_layout,
-    fallback_segment_around_portal,
-};
 use mousehop_ipc::IncomingPeerConfig;
 use mousehop_proto::{
     CAP_SHARED_WORKSPACE, CAP_TRANSACTIONAL_HANDOVER, HandoverWarpStatus, HostInputState,
@@ -23,7 +19,6 @@ use std::{
     collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     rc::Rc,
-    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
@@ -200,27 +195,6 @@ fn entry_edge(pos: Position) -> DisplayEdge {
     }
 }
 
-/// Pick the display edge nearest to an absolute landing point.
-fn nearest_edge_for_point(layout: &DisplayLayout, x: i32, y: i32) -> DisplayEdge {
-    let Some(bounds) = layout.bounds() else {
-        return DisplayEdge::Left;
-    };
-    let left_d = (x - bounds.x()).unsigned_abs();
-    let right_d = (bounds.right() - 1 - x).unsigned_abs();
-    let top_d = (y - bounds.y()).unsigned_abs();
-    let bottom_d = (bounds.bottom() - 1 - y).unsigned_abs();
-    let min = left_d.min(right_d).min(top_d).min(bottom_d);
-    if min == left_d {
-        DisplayEdge::Left
-    } else if min == right_d {
-        DisplayEdge::Right
-    } else if min == top_d {
-        DisplayEdge::Top
-    } else {
-        DisplayEdge::Bottom
-    }
-}
-
 /// emulation handling events received from a listener
 pub(crate) struct Emulation {
     task: JoinHandle<()>,
@@ -358,7 +332,6 @@ impl Emulation {
     pub(crate) fn new(
         backend: Option<input_emulation::Backend>,
         listener: MousehopListener,
-        teleport_fx: Arc<dyn TeleportFx>,
     ) -> Self {
         let emulation_proxy = EmulationProxy::new(backend);
         let (request_tx, request_rx) = channel();
@@ -374,7 +347,6 @@ impl Emulation {
             clipboard_sync_ips: HashSet::new(),
             locked_hosts: HashSet::new(),
             latest_host_input_states: HashMap::new(),
-            teleport_fx,
         };
         let task = spawn_local(emulation_task.run());
         Self {
@@ -489,23 +461,9 @@ struct ListenTask {
     /// A generation number prevents a delayed Locked retry from overriding a
     /// newer Unlocked transition after recovery has completed.
     latest_host_input_states: HashMap<SocketAddr, (u32, HostInputState)>,
-    /// Soft edge pulse + portal flash after a successful enter warp.
-    teleport_fx: Arc<dyn TeleportFx>,
 }
 
 impl ListenTask {
-    fn play_enter_fx(
-        &self,
-        layout: Option<&DisplayLayout>,
-        edge: DisplayEdge,
-        portal: PortalPoint,
-    ) {
-        let segment = layout
-            .and_then(|layout| enter_segment_from_layout(layout, edge, portal))
-            .unwrap_or_else(|| fallback_segment_around_portal(edge, portal));
-        self.teleport_fx.play(FxPhase::Enter, segment, portal);
-    }
-
     fn post_processing_for_addr(&self, addr: SocketAddr) -> ReceivePostProcessing {
         self.addr_to_fingerprint
             .get(&addr)
@@ -636,7 +594,11 @@ impl ListenTask {
         let mut legacy_enter_ready: HashSet<(SocketAddr, ListenerSession)> = HashSet::new();
         let mut input_owner_sessions: HashMap<(SocketAddr, ListenerSession), u32> = HashMap::new();
         let mut peer_capabilities: HashMap<(SocketAddr, ListenerSession), u32> = HashMap::new();
-        let mut pending_leaves: HashMap<(SocketAddr, ListenerSession, u32), u32> = HashMap::new();
+        // value = (leave mode, retransmit count). Cap retries so lost Acks
+        // cannot accumulate across many edge crossings.
+        let mut pending_leaves: HashMap<(SocketAddr, ListenerSession, u32), (u32, u8)> =
+            HashMap::new();
+        const MAX_LEAVE_RETRIES: u8 = 5;
         // Distinguish topology counters across daemon/peer restarts. A queued
         // datagram from an old same-address read loop can otherwise establish
         // a high generation after Begin and make the restarted sender's gen=1
@@ -794,13 +756,6 @@ impl ListenTask {
                                     .await
                                 {
                                     Some(EdgeWarpOutcome::Applied(layout)) => {
-                                        let edge =
-                                            nearest_edge_for_point(&layout, local_x, local_y);
-                                        self.play_enter_fx(
-                                            Some(&layout),
-                                            edge,
-                                            PortalPoint::new(local_x, local_y),
-                                        );
                                         (Some(layout), HandoverWarpStatus::Applied)
                                     }
                                     Some(EdgeWarpOutcome::Unsupported) => (
@@ -977,11 +932,6 @@ impl ListenTask {
                                         .await
                                     {
                                         Some(EdgeWarpOutcome::Applied(layout)) => {
-                                            let portal = layout
-                                                .project_fraction(edge, f64::from(cross_fraction))
-                                                .map(|(x, y)| PortalPoint::new(x, y))
-                                                .unwrap_or(PortalPoint::new(0, 0));
-                                            self.play_enter_fx(Some(&layout), edge, portal);
                                             (Some(layout), HandoverWarpStatus::Applied)
                                         }
                                         Some(EdgeWarpOutcome::Unsupported) => {
@@ -1348,17 +1298,10 @@ impl ListenTask {
                                     log::info!(
                                         "[cursor-pos] recv pos={pos:?} nx={nx:.3} ny={ny:.3} — projecting onto {edge:?} display contour"
                                     );
-                                    if let Some(EdgeWarpOutcome::Applied(layout)) = self
+                                    let _ = self
                                         .emulation_proxy
                                         .warp_cursor_to_edge(edge, f64::from(cross_fraction))
-                                        .await
-                                    {
-                                        let portal = layout
-                                            .project_fraction(edge, f64::from(cross_fraction))
-                                            .map(|(x, y)| PortalPoint::new(x, y))
-                                            .unwrap_or(PortalPoint::new(0, 0));
-                                        self.play_enter_fx(Some(&layout), edge, portal);
-                                    }
+                                        .await;
                                 }
                             }
                             _ => {}
@@ -1460,7 +1403,7 @@ impl ListenTask {
                                     capabilities & CAP_TRANSACTIONAL_HANDOVER != 0
                                 });
                             if let Some(serial) = serial.filter(|_| transactional) {
-                                pending_leaves.insert((addr, session, serial), mode);
+                                pending_leaves.insert((addr, session, serial), (mode, 0));
                                 self.listener
                                     .reply(
                                         addr,
@@ -1596,22 +1539,26 @@ impl ListenTask {
                 _ = leave_retry_interval.tick() => {
                     let retries: Vec<_> = pending_leaves
                         .iter()
-                        .map(|(&(addr, session, serial), &mode)| {
-                            (addr, session, serial, mode)
+                        .map(|(&(addr, session, serial), &(mode, attempts))| {
+                            (addr, session, serial, mode, attempts)
                         })
                         .collect();
-                    for (addr, session, serial, mode) in retries {
-                        if self.session_is_current(addr, session) {
-                            self.listener
-                                .reply(
-                                    addr,
-                                    session,
-                                    ProtoEvent::HandoverLeave { serial, mode },
-                                )
-                                .await;
-                        } else {
+                    for (addr, session, serial, mode, attempts) in retries {
+                        let attempts = attempts.saturating_add(1);
+                        if attempts > MAX_LEAVE_RETRIES
+                            || !self.session_is_current(addr, session)
+                        {
                             pending_leaves.remove(&(addr, session, serial));
+                            continue;
                         }
+                        pending_leaves.insert((addr, session, serial), (mode, attempts));
+                        self.listener
+                            .reply(
+                                addr,
+                                session,
+                                ProtoEvent::HandoverLeave { serial, mode },
+                            )
+                            .await;
                     }
                 }
                 _ = topology_interval.tick() => {

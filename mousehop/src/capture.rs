@@ -27,12 +27,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::connect::{ConnectionSession, MousehopConnection, MousehopConnectionEvent};
 
-use mousehop_fx::{
-    EdgeSegment as FxEdgeSegment, Phase as FxPhase, PortalPoint, TeleportFx,
-    enter_segment_around_portal, exit_segment_from_armed, exit_segment_from_position,
-    fallback_segment_around_portal,
-};
-
 pub(crate) struct Capture {
     cancellation_token: CancellationToken,
     request_tx: Sender<CaptureRequest>,
@@ -146,7 +140,6 @@ impl Capture {
         conn: MousehopConnection,
         release_bind: Vec<scancode::Linux>,
         release_threshold_px: u32,
-        teleport_fx: Arc<dyn TeleportFx>,
     ) -> Self {
         let (request_tx, request_rx) = channel();
         let (event_tx, event_rx) = channel();
@@ -179,7 +172,6 @@ impl Capture {
             local_fingerprint: String::new(),
             peer_fingerprints: Default::default(),
             spatial_snapshot: None,
-            teleport_fx,
             #[cfg(target_os = "macos")]
             user_activity: Default::default(),
         };
@@ -773,8 +765,6 @@ struct CaptureTask {
     peer_fingerprints: HashMap<CaptureHandle, String>,
     /// Active immutable routing snapshot; hot path only reads this Arc.
     spatial_snapshot: Option<Arc<RoutingSnapshot>>,
-    /// Soft edge pulse + portal flash on Begin / return reclaim.
-    teleport_fx: Arc<dyn TeleportFx>,
     #[cfg(target_os = "macos")]
     user_activity: crate::macos_power::UserActivity,
 }
@@ -826,7 +816,13 @@ struct PendingLeave {
     session: ConnectionSession,
     serial: u32,
     mode: u32,
+    /// Retransmits after insert. Dropped after [`MAX_LEAVE_RETRIES`].
+    attempts: u8,
 }
+
+/// Cap Leave retransmits so a lost Ack cannot accumulate forever and make
+/// repeated edge crossings feel progressively slower (100ms tick each).
+const MAX_LEAVE_RETRIES: u8 = 5;
 
 fn negotiated_capture_session(
     handle: CaptureHandle,
@@ -1050,7 +1046,19 @@ impl CaptureTask {
 
     async fn retry_pending_leaves(&mut self) {
         let retries: Vec<_> = self.pending_leaves.values().copied().collect();
-        for pending in retries {
+        for mut pending in retries {
+            pending.attempts = pending.attempts.saturating_add(1);
+            if pending.attempts > MAX_LEAVE_RETRIES {
+                log::debug!(
+                    "dropping leave {} for client {} session {} after {MAX_LEAVE_RETRIES} retries",
+                    pending.serial,
+                    pending.handle,
+                    pending.session
+                );
+                self.pending_leaves.remove(&pending.key());
+                continue;
+            }
+            self.pending_leaves.insert(pending.key(), pending);
             if let Err(e) = self
                 .conn
                 .send_on_session(
@@ -1875,9 +1883,6 @@ impl CaptureTask {
             self.event_tx
                 .send(ICaptureEvent::CaptureBegin { handle, handover })
                 .expect("channel closed");
-            // Exit flash on both outbound Default crossings and EnterOnly
-            // return crossings (guest giving the cursor back).
-            self.play_exit_fx(capture, handle, &event);
         }
 
         // enter only capture (for incoming connections)
@@ -2233,73 +2238,13 @@ impl CaptureTask {
     }
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
-        let reclaim_pos = self.active_client.map(|h| self.get_pos(h));
         self.pending_cross = None;
         // Drop the local grab before peer Leave I/O so the host is
         // responsive immediately. Key-up / Leave flush still runs; it
         // must not gate reclaiming the Windows hooks.
         let result = capture.release().await;
-        if result.is_ok() {
-            if let Some(pos) = reclaim_pos {
-                self.play_enter_fx_at_position(capture, pos, None);
-            }
-        }
         self.notify_peer_of_leave().await;
         result
-    }
-
-    fn play_exit_fx(&self, capture: &InputCapture, handle: CaptureHandle, event: &CaptureEvent) {
-        let CaptureEvent::Begin {
-            cursor, outbound, ..
-        } = event
-        else {
-            return;
-        };
-        let pos = self.get_pos(handle);
-        let edge = position_to_display_edge(pos);
-        let (segment, portal) = resolve_exit_fx(capture, edge, *cursor, *outbound);
-        self.teleport_fx.play(FxPhase::Exit, segment, portal);
-    }
-
-    fn play_enter_fx_at_position(
-        &self,
-        capture: &InputCapture,
-        pos: Position,
-        portal: Option<(i32, i32)>,
-    ) {
-        let edge = position_to_display_edge(pos);
-        let (segment, portal) = if let Some(layout) = capture.display_layout() {
-            if let Some(base) = exit_segment_from_position(&layout, edge) {
-                let portal = match portal {
-                    Some((x, y)) => PortalPoint::new(x, y),
-                    None => {
-                        let mid = base.start + base.len() / 2;
-                        match edge {
-                            DisplayEdge::Left | DisplayEdge::Right => {
-                                PortalPoint::new(base.coordinate, mid)
-                            }
-                            DisplayEdge::Top | DisplayEdge::Bottom => {
-                                PortalPoint::new(mid, base.coordinate)
-                            }
-                        }
-                    }
-                };
-                let segment =
-                    enter_segment_around_portal(base, portal, mousehop_fx::ENTER_PORTAL_WINDOW_PX);
-                (segment, portal)
-            } else {
-                let portal = portal
-                    .map(|(x, y)| PortalPoint::new(x, y))
-                    .unwrap_or(PortalPoint::new(0, 0));
-                (fallback_segment_around_portal(edge, portal), portal)
-            }
-        } else {
-            let portal = portal
-                .map(|(x, y)| PortalPoint::new(x, y))
-                .unwrap_or(PortalPoint::new(0, 0));
-            (fallback_segment_around_portal(edge, portal), portal)
-        };
-        self.teleport_fx.play(FxPhase::Enter, segment, portal);
     }
 
     /// Clear sender-side session state when delivery fails or the active
@@ -2425,6 +2370,7 @@ impl CaptureTask {
                             session,
                             serial,
                             mode: LEAVE_HANDOVER,
+                            attempts: 0,
                         };
                         self.pending_leaves.insert(pending.key(), pending);
                         ProtoEvent::HandoverLeave {
@@ -2549,75 +2495,6 @@ fn to_capture_pos(pos: mousehop_ipc::Position) -> input_capture::Position {
     }
 }
 
-fn position_to_display_edge(pos: Position) -> DisplayEdge {
-    match pos {
-        Position::Left => DisplayEdge::Left,
-        Position::Right => DisplayEdge::Right,
-        Position::Top => DisplayEdge::Top,
-        Position::Bottom => DisplayEdge::Bottom,
-    }
-}
-
-fn resolve_exit_fx(
-    capture: &InputCapture,
-    edge: DisplayEdge,
-    cursor: Option<(i32, i32)>,
-    outbound: Option<OutboundDir>,
-) -> (FxEdgeSegment, PortalPoint) {
-    let armed = input_capture::spatial::current_armed_routes();
-    if let Some(cursor) = cursor {
-        // Prefer the armed route that contains this crossing.
-        if let Some(route) = match_armed_route(&armed, edge, cursor, outbound) {
-            let segment =
-                exit_segment_from_armed(route.edge, route.start, route.end, route.coordinate);
-            let portal = PortalPoint::new(cursor.0, cursor.1);
-            return (segment, portal);
-        }
-    }
-
-    if let Some(layout) = capture.display_layout() {
-        if let Some(segment) = exit_segment_from_position(&layout, edge) {
-            let portal = match cursor {
-                Some((x, y)) => PortalPoint::new(x, y),
-                None => {
-                    let mid = segment.start + segment.len() / 2;
-                    match edge {
-                        DisplayEdge::Left | DisplayEdge::Right => {
-                            PortalPoint::new(segment.coordinate, mid)
-                        }
-                        DisplayEdge::Top | DisplayEdge::Bottom => {
-                            PortalPoint::new(mid, segment.coordinate)
-                        }
-                    }
-                }
-            };
-            return (segment, portal);
-        }
-    }
-
-    // Last-resort window around the portal when layout is unavailable.
-    let portal = cursor
-        .map(|(x, y)| PortalPoint::new(x, y))
-        .unwrap_or(PortalPoint::new(0, 0));
-    (fallback_segment_around_portal(edge, portal), portal)
-}
-
-fn match_armed_route(
-    routes: &[ArmedRoute],
-    edge: DisplayEdge,
-    cursor: (i32, i32),
-    outbound: Option<OutboundDir>,
-) -> Option<&ArmedRoute> {
-    let edge = outbound.map(|o| o.edge()).unwrap_or(edge);
-    let cross = match edge {
-        DisplayEdge::Left | DisplayEdge::Right => cursor.1,
-        DisplayEdge::Top | DisplayEdge::Bottom => cursor.0,
-    };
-    routes
-        .iter()
-        .find(|r| r.edge == edge && r.contains_cross(cross))
-}
-
 fn to_proto_pos(pos: input_capture::Position) -> mousehop_proto::Position {
     match pos {
         input_capture::Position::Left => mousehop_proto::Position::Left,
@@ -2692,7 +2569,6 @@ mod key_map_tests {
             local_fingerprint: String::new(),
             peer_fingerprints: Default::default(),
             spatial_snapshot: None,
-            teleport_fx: mousehop_fx::create(),
             #[cfg(target_os = "macos")]
             user_activity: Default::default(),
         }
@@ -2717,6 +2593,7 @@ mod key_map_tests {
             session: 11,
             serial: 28,
             mode: LEAVE_HANDOVER,
+            attempts: 0,
         };
         task.pending_leaves
             .insert(pending_leave.key(), pending_leave);
@@ -2784,6 +2661,7 @@ mod key_map_tests {
             session: 11,
             serial: 29,
             mode: LEAVE_HANDOVER,
+            attempts: 0,
         };
         assert_eq!(pending.key(), (7, 11, 29));
 
@@ -2796,6 +2674,7 @@ mod key_map_tests {
             session: 12,
             serial: 30,
             mode: LEAVE_HANDOVER,
+            attempts: 0,
         };
         task.pending_leaves.insert(pending.key(), pending);
         task.pending_leaves.insert(other.key(), other);

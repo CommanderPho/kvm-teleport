@@ -838,12 +838,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dispatch"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd0c93bb4b0c6d9b77f4435b0ae98c24d17f1c45b2ff844c6151a07256ca923b"
-
-[[package]]
 name = "dispatch2"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2260,7 +2254,6 @@ dependencies = [
  "log",
  "mdns-sd",
  "mousehop-cli",
- "mousehop-fx",
  "mousehop-gtk",
  "mousehop-input-capture",
  "mousehop-input-emulation",
@@ -2296,23 +2289,6 @@ dependencies = [
  "mousehop-ipc",
  "thiserror 2.0.18",
  "tokio",
-]
-
-[[package]]
-name = "mousehop-fx"
-version = "0.19.1"
-dependencies = [
- "dispatch",
- "log",
- "memmap",
- "mousehop-input-event",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "tempfile",
- "wayland-client",
- "wayland-protocols-wlr",
- "windows 0.61.3",
 ]
 
 [[package]]

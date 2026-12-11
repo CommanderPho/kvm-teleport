@@ -10,26 +10,6 @@ GTK planner under Outgoing Connections → Shared layout…. Capability bit
 `Position` remains the default when `workspace.toml` is absent or a peer
 lacks the capability.
 
-## Teleport edge flash (`mousehop-fx`)
-
-When the cursor crosses a capture barrier, the daemon plays a short visual
-cue (soft pulse along the active route interval + portal flash at the exit
-or landing point). Exit flashes fire on the capturing host at `Begin`;
-enter flashes fire on the peer immediately after a successful cursor warp.
-Return crossings use the same cues in reverse. Overlays are click-through
-and owned by the daemon (not the GTK prefs window).
-
-| Platform | Overlay |
-|----------|---------|
-| Windows | Topmost layered HWND (capture publishes `display_layout` for placement) |
-| macOS | Borderless non-activating `NSWindow` on the real AppKit main thread (daemon parks main on CFRunLoop; Tokio runs off-main) |
-| Linux | Visual-only `zwlr_layer_shell_v1` Overlay (independent of capture) |
-
-Linux compositors without layer-shell (typical stock GNOME) log once and
-skip the flash; handoff still works. Set `MOUSEHOP_NO_TELEPORT_FX` to
-disable overlays everywhere.
-
-
 ## Events
 
 Each instance of mousehop can emit and receive events, where

@@ -23,7 +23,6 @@ Mousehop is an open-source Software KVM sharing mouse/keyboard input across loca
 
 - **input-capture:** Reads OS events into a `Stream<CaptureEvent>`. Backends tried in priority order (libei → layer-shell → X11 → fallback). Tracks `pressed_keys` to avoid stuck modifiers. `position_map` queues events when multiple clients share a screen edge.
 - **input-emulation:** Replays events via the `Emulation` trait (`consume`, `create`, `destroy`, `terminate`). Maintains `pressed_keys` and releases them on disconnect.
-- **mousehop-fx:** Daemon-owned teleport edge pulse + portal flash (Win/macOS/Linux layer-shell). Fired on capture `Begin` and after emulation warp; never blocks the input path. On macOS the daemon parks process main on AppKit so overlays can show.
 - **mousehop-ipc / mousehop-proto:** Protocol glue and serialization. Events are UDP; connection requests are TCP on the same port. Version bumps required when serialization changes.
 - **input-event:** Shared scancode enums and abstract event types—extend here, don't duplicate translations.
 
@@ -64,3 +63,21 @@ Run from repo root—no `cd` in scripts.
 2. Implement minimal change; flag follow-up work.
 3. Add proportional tests; run `cargo test` on affected crates.
 4. Run `cargo fmt` and `cargo clippy --workspace --all-targets --all-features`.
+
+## Learned User Preferences
+
+- Primary day-to-day setup is a Windows host with a physical mouse/keyboard controlling a remote Mac; prioritize that path for capture, return-to-host, scroll, and packaging work.
+- Prefer a real Windows install path (MSI / installed exe) over requiring the repo open to run the app.
+- Keep host-return / edge-crossing snappy; regressions that add noticeable lag when control returns to the Windows host are high priority.
+- VS Code Action Buttons belong in the repo `*.code-workspace`, never in the user's global settings.
+- Workspace Run/Deploy actions should launch `mousehop` in the background, leave the process running after the terminal closes, and keep logs visible enough to diagnose crashes and connection failures.
+- Surface connection/dial status in the GUI client row (e.g. connecting/unreachable) so failures are obvious without opening the log.
+- Clipboard sync should be one local per-outgoing-client gate (send and accept together); do not put clipboard preference on authorized/incoming peers or let the remote decide what lands on this host's clipboard.
+
+## Learned Workspace Facts
+
+- Windows packaging flows live under `scripts/` (`build-windows-release.ps1`, install helpers); release/install docs belong in README when those paths change.
+- Local/dev Windows releases should use the DEV icon at `assets/icons/png/mousehop-DEV-512.png`.
+- Outgoing clients use Setup Layout / Shared Layout instead of the legacy per-client Position (e.g. "Right") placement UI; Shared Layout edits should persist on Apply and sync to the peer workspace.
+- Per-client keymap alterations are a supported product direction (generalized remaps; keep `command_as_ctrl` as an example/migration path).
+- Windows → macOS scroll direction with a regular mouse has been a recurring cross-platform bug area and needs explicit verification after input-path changes.

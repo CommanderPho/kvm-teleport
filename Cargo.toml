@@ -5,7 +5,6 @@ members = [
     "input-emulation",
     "input-event",
     "mousehop",
-    "mousehop-fx",
     "mousehop-ipc",
     "mousehop-cli",
     "mousehop-gtk",
@@ -20,7 +19,6 @@ input-event = { package = "mousehop-input-event", path = "input-event", version 
 input-capture = { package = "mousehop-input-capture", path = "input-capture", version = "0.19.0" }
 input-emulation = { package = "mousehop-input-emulation", path = "input-emulation", version = "0.19.0" }
 mousehop-proto = { path = "mousehop-proto", version = "0.19.0" }
-mousehop-fx = { path = "mousehop-fx", version = "0.19.0" }
 mousehop-ipc = { path = "mousehop-ipc", version = "0.19.0" }
 mousehop-cli = { path = "mousehop-cli", version = "0.19.0" }
 mousehop-gtk = { path = "mousehop-gtk", version = "0.19.0" }
