@@ -325,6 +325,11 @@ pub(crate) struct MousehopConnection {
 }
 
 impl MousehopConnection {
+    /// Hostname configured for an outgoing client, if any.
+    pub(crate) fn get_hostname(&self, handle: ClientHandle) -> Option<String> {
+        self.client_manager.get_hostname(handle)
+    }
+
     pub(crate) fn new(
         cert: Certificate,
         client_manager: ClientManager,

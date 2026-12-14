@@ -131,6 +131,12 @@ hides to the notification area (the "system tray") and keeps sharing input.
 - Right-click it for **Open Mousehop** / **Quit Mousehop**
 - Quitting from that menu is the only thing that stops input sharing
 
+**Remote-control indicator.** While this Windows host is forwarding the
+cursor/keyboard to a peer, a centered on-screen panel names that remote
+(hostname when configured). The panel is click-through and disappears as soon
+as control returns here (edge return, release bind, or auto-release). It still
+appears when the settings window is hidden to the tray.
+
 Windows 11 files new tray icons into the overflow flyout (the `^` chevron) by
 default. Drag the Mousehop icon out of the flyout and onto the taskbar to keep
 it visible, or find it under Settings → Personalization → Taskbar → Other system

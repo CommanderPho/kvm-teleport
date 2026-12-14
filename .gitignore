@@ -26,3 +26,5 @@ mousehop-windows-x86_64.zip
 # Change Clusters (local metadata — do not commit)
 .vscode/change-clusters/
 .change-clusters/
+.cursor/hooks/state/continual-learning.json
+.cursor/hooks/state/continual-learning.json

@@ -26,6 +26,7 @@ use tokio::task::{JoinHandle, spawn_local};
 use tokio_util::sync::CancellationToken;
 
 use crate::connect::{ConnectionSession, MousehopConnection, MousehopConnectionEvent};
+use crate::remote_control_indicator::RemoteControlIndicator;
 
 pub(crate) struct Capture {
     cancellation_token: CancellationToken,
@@ -172,6 +173,7 @@ impl Capture {
             local_fingerprint: String::new(),
             peer_fingerprints: Default::default(),
             spatial_snapshot: None,
+            remote_indicator: RemoteControlIndicator::new(),
             #[cfg(target_os = "macos")]
             user_activity: Default::default(),
         };
@@ -765,6 +767,9 @@ struct CaptureTask {
     peer_fingerprints: HashMap<CaptureHandle, String>,
     /// Active immutable routing snapshot; hot path only reads this Arc.
     spatial_snapshot: Option<Arc<RoutingSnapshot>>,
+    /// Windows: centered click-through “controlling remote” overlay.
+    /// No-op stub on other hosts.
+    remote_indicator: RemoteControlIndicator,
     #[cfg(target_os = "macos")]
     user_activity: crate::macos_power::UserActivity,
 }
@@ -1994,6 +1999,9 @@ impl CaptureTask {
             // operations, send_on_session rejects it rather than falling
             // through to the unnegotiated replacement.
             self.active_session = begin_session;
+            // EnterOnly returns earlier; this path is Default outbound only.
+            self.remote_indicator
+                .show(&self.remote_control_label(handle));
             if changed_client {
                 self.event_tx
                     .send(ICaptureEvent::ClientEntered(handle))
@@ -2271,6 +2279,7 @@ impl CaptureTask {
         self.state = State::WaitingForAck;
         self.peer_pressed_keys.clear();
         self.key_mapper.reset(ClientKeyMap::default());
+        self.remote_indicator.hide();
         true
     }
 
@@ -2322,6 +2331,7 @@ impl CaptureTask {
 
         // If we have an active client, notify them we're leaving
         if let Some(handle) = self.active_client.take() {
+            self.remote_indicator.hide();
             let session = self.active_session.take();
             let handover_serial = self.active_handover_serial.take();
             // Synthesize key-up events for every logical key still held
@@ -2412,6 +2422,23 @@ impl CaptureTask {
     fn stop_user_activity(&mut self) {
         #[cfg(target_os = "macos")]
         self.user_activity.stop();
+    }
+
+    /// Display name for the host overlay while controlling `handle`.
+    fn remote_control_label(&self, handle: CaptureHandle) -> String {
+        if let Some(hostname) = self.conn.get_hostname(handle) {
+            let trimmed = hostname.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        if let Some(fp) = self.peer_fingerprints.get(&handle) {
+            let short: String = fp.chars().take(8).collect();
+            if !short.is_empty() {
+                return short;
+            }
+        }
+        "remote".to_owned()
     }
 }
 
@@ -2569,6 +2596,7 @@ mod key_map_tests {
             local_fingerprint: String::new(),
             peer_fingerprints: Default::default(),
             spatial_snapshot: None,
+            remote_indicator: RemoteControlIndicator::new(),
             #[cfg(target_os = "macos")]
             user_activity: Default::default(),
         }

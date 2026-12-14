@@ -22,8 +22,11 @@ pub mod macos_tcc_probe;
 pub mod macos_tcc_watch;
 mod network;
 pub mod panic_log;
+mod remote_control_indicator;
 pub mod service;
 #[cfg(windows)]
 pub mod windows_console;
+#[cfg(windows)]
+mod windows_remote_indicator;
 mod workspace_legacy;
 mod workspace_state;

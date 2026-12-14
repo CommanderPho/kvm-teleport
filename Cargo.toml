@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.19.1"
+version = "0.19.2"
 
 [workspace.dependencies]
 input-event = { package = "mousehop-input-event", path = "input-event", version = "0.19.0" }
